@@ -40,15 +40,20 @@ export function LoginForm() {
       <p className="mt-4 text-sm leading-6 text-muted">
         이메일로 이 브라우저의 세션을 엽니다. 접속 계정은 비밀번호가 필요하며, 세션은 이 기기에만 남습니다.
       </p>
-      <form onSubmit={(event) => void submit(event)} className="mt-8 flex flex-col gap-4">
+      <form noValidate onSubmit={(event) => void submit(event)} className="mt-8 flex flex-col gap-4">
         <label className="field">
           이메일
           <input
             type="text"
+            name="username"
+            inputMode="text"
             required
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             className="underline-control w-full"
           />
         </label>
