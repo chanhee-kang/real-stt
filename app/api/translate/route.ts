@@ -261,7 +261,7 @@ async function openCaption(
   signal: AbortSignal,
 ): Promise<{ stream: MessageStream; pump: CaptionPump; model: string } | Response> {
   let model = requested;
-  let stream = openStream(anthropic, model, body, glossary);
+  let stream = openStream(anthropic, model, body, glossary, quality);
   let pump = createPump();
   let detach = attachPump(stream, pump, apiKey);
   try {
@@ -276,7 +276,7 @@ async function openCaption(
     }
     console.error('translate.model_rejected', model);
     model = fallback;
-    stream = openStream(anthropic, model, body, glossary);
+    stream = openStream(anthropic, model, body, glossary, quality);
     pump = createPump();
     detach = attachPump(stream, pump, apiKey);
     try {
@@ -302,13 +302,18 @@ function openStream(
   model: string,
   body: TranslateBody,
   glossary: { src: string; tgt: string }[],
+  quality: boolean,
 ): MessageStream {
   return anthropic.messages.stream({
     model,
-    max_tokens: 1024,
+    max_tokens: quality ? 1024 : 512,
     ...(usesAdaptiveThinking(model) ? { output_config: { effort: 'low' as const } } : {}),
     system: [
-      { type: 'text', text: renderSystemPrompt(body.targetLang, body.style ?? 'da') },
+      {
+        type: 'text',
+        text: renderSystemPrompt(body.targetLang, body.style ?? 'da'),
+        cache_control: { type: 'ephemeral' },
+      },
       {
         type: 'text',
         text: renderGlossary(glossary),

@@ -80,7 +80,7 @@ type Lane = {
 };
 
 const SPEECH_RMS = 0.02;
-const DIARIZE_WAIT_MS = 1200;
+const FORCE_COMMIT_FALLBACK_MS = 800;
 
 function freshSpeech(): SpeechClock {
   return { onsetAt: null, wasSpeech: false, partialMs: undefined, lastPartialAt: null, latencyCaptured: false };
@@ -105,6 +105,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const lanesRef = useRef<Lane[]>([]);
   const pendingRef = useRef(new Map<string, PendingCommit>());
   const recentCommitRef = useRef(new Map<string, { text: string; at: number }>());
+  const partialStableRef = useRef(new Map<string, { text: string; at: number }>());
   const speechRef = useRef(new Map<string, SpeechClock>());
   const sessionIdRef = useRef<string | null>(null);
   const localOnlyRef = useRef(false);
@@ -328,25 +329,24 @@ export function useLiveSession(options: LiveSessionOptions) {
     const key = `${lane.role}:${segmentIndex}`;
     const existing = pendingRef.current.get(key);
     if (existing) window.clearTimeout(existing.timer);
-    const timer = window.setTimeout(() => {
-      const pending = pendingRef.current.get(key);
-      if (!pending || pending.segmentId != null) return;
+    let segmentId = existing?.segmentId;
+    if (segmentId == null) {
       const created = acceptCommit({
         lane: lane.role,
         sourceKind: lane.sourceKind,
-        text: pending.text,
-        lang: pending.lang,
+        text,
+        lang: lang ?? existing?.lang,
         speaker: lane.fixedSpeaker ?? undefined,
         usePartial: true,
       });
-      if (created) pending.segmentId = created.id;
-    }, DIARIZE_WAIT_MS);
+      segmentId = created?.id;
+    }
     pendingRef.current.set(key, {
       lane: lane.role,
       text,
       lang: lang ?? existing?.lang,
-      timer,
-      segmentId: existing?.segmentId,
+      timer: 0,
+      segmentId,
     });
   };
 
@@ -373,7 +373,7 @@ export function useLiveSession(options: LiveSessionOptions) {
           speaker: lane.fixedSpeaker ?? undefined,
           usePartial: true,
         });
-      }, ready ? 1200 : 0);
+      }, ready ? FORCE_COMMIT_FALLBACK_MS : 0);
     }
   };
 
@@ -821,6 +821,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       rememberSession(sessionId, false);
       useSegmentStore.getState().reset();
       recentCommitRef.current.clear();
+      partialStableRef.current.clear();
       setSamples([]);
       setRecordedSeconds(0);
       setSessionStartedAt(Date.now());
@@ -958,10 +959,23 @@ export function useLiveSession(options: LiveSessionOptions) {
     }
 
     timersRef.current.push(window.setInterval(() => {
-      for (const partial of selectPartials(useSegmentStore.getState().segments)) {
-        if (Date.now() - partial.startedAt >= PARTIAL_FORCE_COMMIT_MS) {
-          requestForceCommit(partial.lane as LaneRole | undefined);
+      const partials = selectPartials(useSegmentStore.getState().segments);
+      const live = new Set<string>();
+      const now = Date.now();
+      for (const partial of partials) {
+        const key = partial.lane ?? 'single';
+        live.add(key);
+        const previous = partialStableRef.current.get(key);
+        if (!previous || previous.text !== partial.sourceText) {
+          partialStableRef.current.set(key, { text: partial.sourceText, at: now });
+          continue;
         }
+        if (now - previous.at < PARTIAL_FORCE_COMMIT_MS) continue;
+        partialStableRef.current.set(key, { text: partial.sourceText, at: now });
+        requestForceCommit(partial.lane as LaneRole | undefined);
+      }
+      for (const key of partialStableRef.current.keys()) {
+        if (!live.has(key)) partialStableRef.current.delete(key);
       }
     }, 500));
     timersRef.current.push(window.setInterval(() => { void persistSegments(); }, 10_000));

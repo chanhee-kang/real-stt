@@ -101,7 +101,7 @@ export function buildScribeUrl(input: {
   params.set('model_id', input.modelId);
   params.set('token', input.token);
   params.set('audio_format', 'pcm_16000');
-  params.set('commit_strategy', 'vad');
+  params.set('commit_strategy', input.modelId === 'scribe_v3_live' ? 'turn_prediction' : 'vad');
   params.set('vad_silence_threshold_secs', String(input.vadSilenceThresholdSecs));
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
