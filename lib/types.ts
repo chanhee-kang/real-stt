@@ -1,0 +1,92 @@
+export type SourceKind = 'mic' | 'tab' | 'system' | 'file' | 'dual';
+
+export type CaptureKind = Exclude<SourceKind, 'dual'>;
+
+export type SegmentStatus = 'partial' | 'committed' | 'translating' | 'done' | 'failed';
+
+export type CaptionStyle = 'da' | 'yo';
+
+export type DisplayMode = 'both' | 'translation' | 'source';
+
+export type Segment = {
+  id: number;
+  sourceId: SourceKind;
+  status: SegmentStatus;
+  sourceText: string;
+  translatedText: string;
+  lang?: string;
+  lane?: string;
+  speaker?: string;
+  speakerId?: string;
+  startedAt: number;
+  committedAt?: number;
+  firstTokenAt?: number;
+  mediaTime?: number;
+  errorMessage?: string;
+};
+
+export type GlossaryItem = {
+  src: string;
+  tgt: string;
+  keyterm: boolean;
+};
+
+export type ContextPair = {
+  source: string;
+  translation?: string;
+};
+
+export type LiveSettings = {
+  sourceKind: SourceKind;
+  deviceId: string;
+  sourceLang: string;
+  targetLang: string;
+  quality: boolean;
+  style: CaptionStyle;
+  chunkMs: number;
+  vadSeconds: number;
+  diarize: boolean;
+};
+
+export type GuideKind = 'tab' | 'system' | 'browser';
+
+export const SOURCE_OPTIONS: { id: SourceKind; label: string; hint: string }[] = [
+  { id: 'mic', label: '마이크', hint: '회의 중 내 발화' },
+  { id: 'tab', label: '탭', hint: '다른 탭의 영상 소리' },
+  { id: 'system', label: '시스템', hint: 'Zoom·Teams 등 앱 소리' },
+  { id: 'dual', label: '마이크+시스템', hint: '내 목소리와 상대 소리를 따로 인식' },
+  { id: 'file', label: '파일', hint: '로컬 영상·음성' },
+];
+
+export const SOURCE_LANGUAGES = [
+  { code: 'auto', label: '자동 감지' },
+  { code: 'en', label: '영어' },
+  { code: 'zh', label: '중국어' },
+  { code: 'ja', label: '일본어' },
+  { code: 'ko', label: '한국어' },
+  { code: 'es', label: '스페인어' },
+  { code: 'fr', label: '프랑스어' },
+  { code: 'de', label: '독일어' },
+] as const;
+
+export const TARGET_LANGUAGES = SOURCE_LANGUAGES.filter((language) => language.code !== 'auto');
+
+export function languageName(code: string | undefined): string {
+  if (!code || code === 'auto') return '자동 감지';
+  const match = SOURCE_LANGUAGES.find((language) => language.code === code);
+  return match?.label ?? code;
+}
+
+export const PARTIAL_FORCE_COMMIT_MS = 12_000;
+export const RING_BUFFER_MS = 5_000;
+export const DEFAULT_CHUNK_MS = 100;
+export const MAX_CHUNK_MS = 250;
+export const MIN_CHUNK_MS = 50;
+export const DEFAULT_VAD_SECONDS = 0.8;
+export const TRANSLATE_CONCURRENCY = 3;
+export const CONTEXT_PAIRS = 3;
+export const QUEUE_DOWNGRADE_DEPTH = 5;
+export const FIRST_TOKEN_TIMEOUT_MS = 5_000;
+export const TRANSLATE_RATE_LIMIT = 120;
+export const STT_TOKEN_RATE_LIMIT = 10;
+export const SAMPLE_RATE = 16_000;

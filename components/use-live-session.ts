@@ -1,0 +1,1005 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
+import { startCapture, type CaptureHandle } from '@/lib/audio/capture';
+import { createRingBuffer, type RingBuffer } from '@/lib/audio/ringBuffer';
+import { describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
+import type { LatencySample } from '@/lib/metrics/stats';
+import { cleanTranslation } from '@/lib/translate/clean';
+import { createTranslateQueue, type TranslateQueue } from '@/lib/translate/queue';
+import { majoritySpeaker, speakerLabel, speakerRuns } from '@/lib/stt/speakers';
+import { buildScribeUrl, createScribeClient, ScribeTokenError, type DiarizedPayload, type ScribeClient, type ScribeConnection } from '@/lib/stt/scribeClient';
+import { selectPartial, selectPartials, useSegmentStore } from '@/lib/store/segments';
+import type { CaptureKind, GlossaryItem, GuideKind, LiveSettings, Segment } from '@/lib/types';
+import {
+  CONTEXT_PAIRS,
+  MIN_CHUNK_MS,
+  PARTIAL_FORCE_COMMIT_MS,
+  RING_BUFFER_MS,
+  SAMPLE_RATE,
+} from '@/lib/types';
+
+type Phase = 'idle' | 'starting' | 'live' | 'stopping';
+
+type LiveSessionOptions = {
+  elevenlabsConfigured: boolean;
+  anthropicConfigured: boolean;
+  videoRef: RefObject<HTMLVideoElement | null>;
+  settingsRef: RefObject<LiveSettings>;
+  signedInRef: RefObject<boolean>;
+  signedIn: boolean;
+  onQualityChange: (quality: boolean) => void;
+  onChunkMsChange: (chunkMs: number) => void;
+};
+
+const SESSION_KEY = 'lt.sessionId';
+
+type FileBinding = {
+  video: HTMLVideoElement;
+  onPause: () => void;
+  onPlay: () => void;
+  onSeeking: () => void;
+  onSeeked: () => void;
+  onTime: () => void;
+  onRate: () => void;
+};
+
+type LaneRole = 'single' | 'self' | 'other';
+
+type SpeechClock = {
+  onsetAt: number | null;
+  wasSpeech: boolean;
+  partialMs: number | undefined;
+  lastPartialAt: number | null;
+  latencyCaptured: boolean;
+};
+
+type PendingCommit = {
+  lane: LaneRole;
+  text: string;
+  lang?: string;
+  timer: number;
+  segmentId?: number;
+};
+
+type Lane = {
+  role: LaneRole;
+  sourceKind: CaptureKind;
+  fixedSpeaker: string | null;
+  diarize: boolean;
+  scribe: ScribeClient | null;
+  capture: CaptureHandle | null;
+  stream: MediaStream | null;
+  ring: RingBuffer;
+  connection: ScribeConnection;
+  level: number;
+  commitPending: boolean;
+  nextIndex: number;
+};
+
+const SPEECH_RMS = 0.02;
+const DIARIZE_WAIT_MS = 1200;
+
+function freshSpeech(): SpeechClock {
+  return { onsetAt: null, wasSpeech: false, partialMs: undefined, lastPartialAt: null, latencyCaptured: false };
+}
+
+export function useLiveSession(options: LiveSessionOptions) {
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [connection, setConnection] = useState<ScribeConnection>('idle');
+  const [connectionDetail, setConnectionDetail] = useState<string | null>(null);
+  const [level, setLevel] = useState(0);
+  const [levelAlert, setLevelAlert] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [guide, setGuide] = useState<GuideKind | null>(null);
+  const [samples, setSamples] = useState<LatencySample[]>([]);
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const [noteId, setNoteId] = useState<string | null>(null);
+  const [recordedSeconds, setRecordedSeconds] = useState(0);
+  const router = useRouter();
+
+  const phaseRef = useRef<Phase>('idle');
+  const lanesRef = useRef<Lane[]>([]);
+  const pendingRef = useRef(new Map<string, PendingCommit>());
+  const speechRef = useRef(new Map<string, SpeechClock>());
+  const sessionIdRef = useRef<string | null>(null);
+  const endedRef = useRef(true);
+  const restoredRef = useRef(false);
+  const pausedRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const activeRef = useRef(false);
+  const keytermsRef = useRef<string[]>([]);
+  const detectedLangRef = useRef<string | undefined>(undefined);
+  const mediaTimeRef = useRef<number | undefined>(undefined);
+  const seekingRef = useRef(false);
+  const chunkOverrideRef = useRef<number | null>(null);
+  const qualityOverrideRef = useRef<boolean | null>(null);
+  const levelAlertRef = useRef(false);
+  const connectionRef = useRef<ScribeConnection>('idle');
+  const warnedSaveRef = useRef(false);
+  const fileBindingRef = useRef<FileBinding | null>(null);
+  const timersRef = useRef<number[]>([]);
+  const queueRef = useRef<TranslateQueue | null>(null);
+  const draftsRef = useRef(new Map<number, LatencySample>());
+  const audioClockRef = useRef({ accumulatedMs: 0, runningSince: null as number | null });
+  const stopRef = useRef<() => Promise<void>>(async () => {});
+
+  const chunkMs = () => chunkOverrideRef.current ?? options.settingsRef.current.chunkMs;
+  const qualityOn = () => qualityOverrideRef.current ?? options.settingsRef.current.quality;
+
+  const speech = (role: string) => {
+    const existing = speechRef.current.get(role);
+    if (existing) return existing;
+    const created = freshSpeech();
+    speechRef.current.set(role, created);
+    return created;
+  };
+
+  const publish = (sample: LatencySample) => {
+    setSamples((current) => {
+      const index = current.findIndex((item) => item.segmentId === sample.segmentId);
+      if (index === -1) return [...current, sample].slice(-300);
+      const next = current.slice();
+      next[index] = { ...next[index], ...sample };
+      return next;
+    });
+    const sessionId = sessionIdRef.current;
+    if (!sessionId) return;
+    void fetch('/api/metrics', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...sample, sessionId }),
+    }).catch(() => undefined);
+  };
+
+  const queue = () => {
+    if (queueRef.current) return queueRef.current;
+    queueRef.current = createTranslateQueue({
+      getSessionId: () => sessionIdRef.current,
+      getTargetLang: () => options.settingsRef.current.targetLang,
+      getStyle: () => options.settingsRef.current.style,
+      isQuality: () => qualityOn(),
+      setQuality: (value) => {
+        qualityOverrideRef.current = value;
+        options.onQualityChange(value);
+      },
+      onQualityDowngrade: () => {
+        setNotice('번역 대기열이 5건을 넘어 품질 모드를 끄고 빠른 모델로 바꿨습니다.');
+      },
+      getContext: (segmentId) => useSegmentStore.getState().segments
+        .filter((segment) => segment.id < segmentId && segment.status !== 'partial')
+        .slice(-CONTEXT_PAIRS)
+        .map((segment) => ({
+          source: segment.sourceText,
+          translation: segment.status === 'done' && segment.translatedText ? segment.translatedText : undefined,
+        })),
+      onDelta: (segmentId, delta) => useSegmentStore.getState().appendTranslation(segmentId, delta),
+      onFirstToken: (segmentId, at) => {
+        useSegmentStore.getState().patch(segmentId, { firstTokenAt: at });
+        const draft = draftsRef.current.get(segmentId);
+        if (!draft?.committedAt) return;
+        const translateTtftMs = at - draft.committedAt;
+        publish({
+          ...draft,
+          firstTokenAt: at,
+          translateTtftMs,
+          totalMs: (draft.commitLagMs ?? 0) + translateTtftMs,
+        });
+      },
+      onDone: (segmentId, text) => useSegmentStore.getState().setTranslation(segmentId, text),
+      onFailed: (segmentId, info) => useSegmentStore.getState().markFailed(segmentId, info.message),
+    });
+    return queueRef.current;
+  };
+
+  const publishConnection = () => {
+    const states = lanesRef.current.map((lane) => lane.connection);
+    if (states.length === 0) return;
+    const next: ScribeConnection = states.includes('suspended')
+      ? 'suspended'
+      : states.includes('needs-login')
+        ? 'needs-login'
+        : states.includes('error')
+          ? 'error'
+          : states.includes('reconnecting')
+            ? 'reconnecting'
+            : states.every((state) => state === 'open')
+              ? 'open'
+              : states.includes('connecting') || states.includes('open')
+                ? 'connecting'
+                : states.every((state) => state === 'closed')
+                  ? 'closed'
+                  : 'connecting';
+    connectionRef.current = next;
+    setConnection(next);
+    if (next === 'open') setConnectionDetail(null);
+  };
+
+  const publishLevel = () => {
+    const loudest = lanesRef.current.reduce((max, lane) => Math.max(max, lane.level), 0);
+    setLevel(loudest);
+  };
+
+  const rememberCommit = (segment: Segment, role: string) => {
+    const clock = speech(role);
+    const sample: LatencySample = {
+      segmentId: segment.id,
+      chunkMs: chunkMs(),
+      partialMs: clock.partialMs,
+      commitLagMs: clock.lastPartialAt ? Date.now() - clock.lastPartialAt : undefined,
+      committedAt: segment.committedAt,
+    };
+    draftsRef.current.set(segment.id, sample);
+    publish(sample);
+    clock.partialMs = undefined;
+    clock.lastPartialAt = null;
+    clock.latencyCaptured = false;
+    clock.onsetAt = null;
+    clock.wasSpeech = false;
+  };
+
+  const acceptCommit = (input: {
+    lane: LaneRole;
+    sourceKind: CaptureKind;
+    text: string;
+    lang?: string;
+    speaker?: string;
+    speakerId?: string;
+    usePartial: boolean;
+    afterId?: number;
+  }) => {
+    const settings = options.settingsRef.current;
+    const partial = selectPartial(useSegmentStore.getState().segments, input.lane);
+    const lang = input.lang || partial?.lang || (settings.sourceLang !== 'auto' ? settings.sourceLang : detectedLangRef.current);
+    const segment = useSegmentStore.getState().commitText({
+      sourceId: input.sourceKind,
+      lane: input.lane,
+      text: input.text,
+      lang,
+      speaker: input.speaker,
+      speakerId: input.speakerId,
+      usePartial: input.usePartial,
+      afterId: input.afterId,
+      mediaTime: partial?.mediaTime ?? (input.sourceKind === 'file' ? mediaTimeRef.current : undefined),
+      at: Date.now(),
+    });
+    if (!segment) return null;
+    rememberCommit(segment, input.lane);
+    queue().enqueue({
+      segmentId: segment.id,
+      text: segment.sourceText,
+      sourceLang: segment.lang,
+    });
+    return segment;
+  };
+
+  const clearPending = (key?: string) => {
+    if (!key) {
+      for (const item of pendingRef.current.values()) window.clearTimeout(item.timer);
+      pendingRef.current.clear();
+      return;
+    }
+    const item = pendingRef.current.get(key);
+    if (!item) return;
+    window.clearTimeout(item.timer);
+    pendingRef.current.delete(key);
+  };
+
+  const commitRuns = (lane: Lane, text: string, lang: string | undefined, words: DiarizedPayload['words'], segmentId?: number) => {
+    const runs = speakerRuns(words.map((word) => ({
+      text: word.text ?? '',
+      type: word.type,
+      speakerId: word.speaker_id,
+    })));
+    const usable = runs.filter((run) => run.text.trim().length > 2);
+    if (segmentId != null) {
+      const speakerId = majoritySpeaker(usable.length > 0 ? usable : runs);
+      useSegmentStore.getState().patch(segmentId, {
+        speaker: lane.fixedSpeaker ?? speakerLabel(speakerId),
+        speakerId,
+      });
+      return;
+    }
+    const pieces = usable.length > 0 ? usable : [{ text, speakerId: undefined as string | undefined }];
+    let afterId: number | undefined;
+    pieces.forEach((piece, index) => {
+      const created = acceptCommit({
+        lane: lane.role,
+        sourceKind: lane.sourceKind,
+        text: piece.text || text,
+        lang,
+        speaker: lane.fixedSpeaker ?? speakerLabel(piece.speakerId),
+        speakerId: piece.speakerId,
+        usePartial: index === 0,
+        afterId,
+      });
+      if (created) afterId = created.id;
+    });
+  };
+
+  const armPending = (lane: Lane, segmentIndex: number, text: string, lang?: string) => {
+    const key = `${lane.role}:${segmentIndex}`;
+    const existing = pendingRef.current.get(key);
+    if (existing) window.clearTimeout(existing.timer);
+    const timer = window.setTimeout(() => {
+      const pending = pendingRef.current.get(key);
+      if (!pending || pending.segmentId != null) return;
+      const created = acceptCommit({
+        lane: lane.role,
+        sourceKind: lane.sourceKind,
+        text: pending.text,
+        lang: pending.lang,
+        speaker: lane.fixedSpeaker ?? undefined,
+        usePartial: true,
+      });
+      if (created) pending.segmentId = created.id;
+    }, DIARIZE_WAIT_MS);
+    pendingRef.current.set(key, {
+      lane: lane.role,
+      text,
+      lang: lang ?? existing?.lang,
+      timer,
+      segmentId: existing?.segmentId,
+    });
+  };
+
+  const requestForceCommit = (role?: LaneRole) => {
+    const lanes = role ? lanesRef.current.filter((lane) => lane.role === role) : lanesRef.current;
+    for (const lane of lanes) {
+      if (lane.commitPending) continue;
+      const partial = selectPartial(useSegmentStore.getState().segments, lane.role);
+      const ready = lane.scribe?.isReady() ?? false;
+      lane.scribe?.forceCommit();
+      if (!partial || partial.sourceText.trim().length <= 2) continue;
+      lane.commitPending = true;
+      const id = partial.id;
+      window.setTimeout(() => {
+        lane.commitPending = false;
+        const still = selectPartial(useSegmentStore.getState().segments, lane.role);
+        if (still?.id !== id) return;
+        if (lane.diarize) return;
+        acceptCommit({
+          lane: lane.role,
+          sourceKind: lane.sourceKind,
+          text: still.sourceText,
+          lang: still.lang,
+          speaker: lane.fixedSpeaker ?? undefined,
+          usePartial: true,
+        });
+      }, ready ? 1200 : 0);
+    }
+  };
+
+  const flushRing = (lane: Lane) => {
+    const scribe = lane.scribe;
+    if (!scribe?.isReady()) return;
+    const items = lane.ring.drain();
+    const rest: typeof items = [];
+    let blocked = false;
+    for (const item of items) {
+      if (blocked || !scribe.sendAudio(item.audioBase64)) {
+        blocked = true;
+        rest.push(item);
+      }
+    }
+    for (const item of rest) lane.ring.push(item);
+  };
+
+  const releaseFileBinding = () => {
+    const binding = fileBindingRef.current;
+    if (!binding) return;
+    binding.video.removeEventListener('pause', binding.onPause);
+    binding.video.removeEventListener('play', binding.onPlay);
+    binding.video.removeEventListener('seeking', binding.onSeeking);
+    binding.video.removeEventListener('seeked', binding.onSeeked);
+    binding.video.removeEventListener('timeupdate', binding.onTime);
+    binding.video.removeEventListener('ratechange', binding.onRate);
+    fileBindingRef.current = null;
+  };
+
+  const clearTimers = () => {
+    for (const timer of timersRef.current) window.clearInterval(timer);
+    timersRef.current = [];
+  };
+
+  const markRunning = () => {
+    if (audioClockRef.current.runningSince == null) audioClockRef.current.runningSince = Date.now();
+  };
+
+  const markPaused = () => {
+    const clock = audioClockRef.current;
+    if (clock.runningSince == null) return;
+    clock.accumulatedMs += Date.now() - clock.runningSince;
+    clock.runningSince = null;
+  };
+
+  const audioSeconds = () => {
+    const clock = audioClockRef.current;
+    const extra = clock.runningSince == null ? 0 : Date.now() - clock.runningSince;
+    return (clock.accumulatedMs + extra) / 1000;
+  };
+
+  const checkpointBody = () => {
+    const segments = useSegmentStore.getState().segments.filter((segment) => segment.status !== 'partial');
+    return segments.length === 0 ? null : JSON.stringify(segments);
+  };
+
+  const persistSegments = async () => {
+    const sessionId = sessionIdRef.current;
+    const body = checkpointBody();
+    if (!sessionId || !body) return;
+    const response = await fetch(`/api/sessions/${sessionId}/segments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+      keepalive: true,
+    });
+    if (!response.ok && !warnedSaveRef.current) {
+      warnedSaveRef.current = true;
+      setNotice('대본 저장에 실패했습니다. 화면의 대본은 유지됩니다.');
+    }
+  };
+
+  const rememberSession = (sessionId: string, ended: boolean) => {
+    sessionIdRef.current = sessionId;
+    endedRef.current = ended;
+    localStorage.setItem(SESSION_KEY, sessionId);
+    setNoteId(sessionId);
+  };
+
+  const releaseLanes = () => {
+    clearPending();
+    for (const lane of lanesRef.current) {
+      lane.scribe?.stop();
+      void lane.capture?.stop();
+      lane.stream?.getTracks().forEach((track) => track.stop());
+    }
+    lanesRef.current = [];
+  };
+
+  const stop = async () => {
+    if (!activeRef.current || stoppingRef.current) return;
+    stoppingRef.current = true;
+    setPhase('stopping');
+    phaseRef.current = 'stopping';
+    clearTimers();
+    for (const partial of selectPartials(useSegmentStore.getState().segments)) {
+      const lane = lanesRef.current.find((item) => item.role === partial.lane) ?? lanesRef.current[0];
+      if (!lane || partial.sourceText.trim().length <= 2) continue;
+      acceptCommit({
+        lane: lane.role,
+        sourceKind: lane.sourceKind,
+        text: partial.sourceText,
+        lang: partial.lang,
+        speaker: lane.fixedSpeaker ?? partial.speaker,
+        speakerId: partial.speakerId,
+        usePartial: true,
+      });
+    }
+    for (const lane of lanesRef.current) lane.scribe?.forceCommit();
+    queue().cancelAll();
+    for (const segment of useSegmentStore.getState().segments) {
+      if (segment.status !== 'translating' && segment.status !== 'committed') continue;
+      if (segment.translatedText.trim()) {
+        useSegmentStore.getState().setTranslation(segment.id, cleanTranslation(segment.translatedText, segment.sourceText));
+      } else {
+        useSegmentStore.getState().markFailed(segment.id, '번역이 중단되었습니다.');
+      }
+    }
+    releaseFileBinding();
+    pausedRef.current = false;
+    releaseLanes();
+    markPaused();
+    setRecordedSeconds(audioSeconds());
+    const sessionId = sessionIdRef.current;
+    try {
+      await persistSegments();
+      if (sessionId) {
+        endedRef.current = true;
+        await fetch(`/api/sessions/${sessionId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ endedAt: new Date().toISOString(), audioSeconds: audioSeconds() }),
+          keepalive: true,
+        });
+      }
+    } catch (stopError) {
+      console.warn('session.end', stopError);
+    }
+    activeRef.current = false;
+    stoppingRef.current = false;
+    setPhase('idle');
+    phaseRef.current = 'idle';
+    setLevel(0);
+  };
+
+  const persistRef = useRef(persistSegments);
+  const releaseLiveRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    stopRef.current = stop;
+    persistRef.current = persistSegments;
+    releaseLiveRef.current = () => {
+      if (!activeRef.current) return;
+      void persistRef.current();
+      for (const item of pendingRef.current.values()) window.clearTimeout(item.timer);
+      pendingRef.current.clear();
+      for (const lane of lanesRef.current) {
+        lane.scribe?.stop();
+        void lane.capture?.stop();
+        lane.stream?.getTracks().forEach((track) => track.stop());
+      }
+      lanesRef.current = [];
+      activeRef.current = false;
+    };
+  });
+
+  useEffect(() => {
+    const onHide = () => { void persistRef.current(); };
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      releaseLiveRef.current();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!options.signedIn || restoredRef.current) return;
+    restoredRef.current = true;
+    const sessionId = localStorage.getItem(SESSION_KEY);
+    if (!sessionId) return;
+    const restore = async () => {
+      const [sessionResponse, segmentResponse] = await Promise.all([
+        fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' }),
+        fetch(`/api/sessions/${sessionId}/segments`, { cache: 'no-store' }),
+      ]);
+      if (!sessionResponse.ok || !segmentResponse.ok) return;
+      if (activeRef.current) return;
+      const session = await sessionResponse.json() as {
+        startedAt: string;
+        endedAt: string | null;
+        audioSeconds: number | null;
+      };
+      const body = await segmentResponse.json() as { segments?: Segment[] };
+      const segments = (body.segments ?? []).filter((segment) => segment.status !== 'partial');
+      rememberSession(sessionId, Boolean(session.endedAt));
+      useSegmentStore.getState().hydrate(segments);
+      setSessionStartedAt(new Date(session.startedAt).getTime());
+      const seconds = typeof session.audioSeconds === 'number' ? session.audioSeconds : 0;
+      setRecordedSeconds(seconds);
+      audioClockRef.current = { accumulatedMs: seconds * 1000, runningSince: null };
+      if (!session.endedAt) {
+        setConnection('closed');
+        setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 이어서 듣습니다.');
+      }
+    };
+    void restore();
+  }, [options.signedIn]);
+
+  const bindLane = (lane: Lane) => {
+    const scribe = createScribeClient({
+      getSocketUrl: async () => {
+        const response = await fetch('/api/stt-token', { method: 'POST' });
+        const payload = await response.json().catch(() => ({})) as { token?: string; modelId?: string; message?: string };
+        if (!response.ok || !payload.token) {
+          throw new ScribeTokenError(payload.message || '토큰 발급에 실패했습니다.', response.status);
+        }
+        const current = options.settingsRef.current;
+        return buildScribeUrl({
+          token: payload.token,
+          modelId: payload.modelId || 'scribe_v3_live',
+          languageCode: current.sourceLang,
+          keyterms: keytermsRef.current,
+          vadSilenceThresholdSecs: current.vadSeconds,
+          diarize: lane.diarize,
+          filterBackgroundAudio: !lane.diarize && lane.sourceKind === 'mic',
+        });
+      },
+      handlers: {
+        onState: (state, detail) => {
+          lane.connection = state;
+          publishConnection();
+          if (detail) setConnectionDetail(detail);
+          if (state === 'suspended') setNotice('일시 중단. 할당량 또는 약관 문제로 재연결하지 않습니다.');
+        },
+        onSessionStarted: () => flushRing(lane),
+        onPartial: (text, languageCode) => {
+          if (!text.trim()) return;
+          const clock = speech(lane.role);
+          if (!clock.latencyCaptured) {
+            clock.partialMs = clock.onsetAt ? Date.now() - clock.onsetAt : undefined;
+            clock.latencyCaptured = true;
+          }
+          clock.lastPartialAt = Date.now();
+          if (languageCode) detectedLangRef.current = languageCode;
+          useSegmentStore.getState().upsertPartial({
+            sourceId: lane.sourceKind,
+            lane: lane.role,
+            text,
+            lang: languageCode || detectedLangRef.current,
+            mediaTime: lane.sourceKind === 'file' ? mediaTimeRef.current : undefined,
+          });
+        },
+        onCommitted: (text, languageCode, meta) => {
+          if (languageCode) detectedLangRef.current = languageCode;
+          if (!lane.diarize) {
+            if (meta.timestamps) return;
+            acceptCommit({
+              lane: lane.role,
+              sourceKind: lane.sourceKind,
+              text,
+              lang: languageCode,
+              speaker: lane.fixedSpeaker ?? undefined,
+              usePartial: true,
+            });
+            return;
+          }
+          if (meta.timestamps && meta.segmentIndex == null) {
+            const pending = [...pendingRef.current.entries()].reverse().find(([, item]) => item.lane === lane.role);
+            if (pending && languageCode) pending[1].lang = languageCode;
+            return;
+          }
+          const segmentIndex = meta.segmentIndex ?? lane.nextIndex;
+          lane.nextIndex = Math.max(lane.nextIndex, segmentIndex + 1);
+          armPending(lane, segmentIndex, text, languageCode);
+        },
+        onDiarized: (payload) => {
+          const key = `${lane.role}:${payload.segmentIndex}`;
+          const pending = pendingRef.current.get(key);
+          clearPending(key);
+          commitRuns(lane, payload.text || pending?.text || '', pending?.lang, payload.words, pending?.segmentId);
+        },
+        onSpeakersMerged: (fromId, toId) => {
+          const label = speakerLabel(toId) ?? toId;
+          useSegmentStore.getState().remapSpeaker(fromId, toId, label);
+        },
+        onLanguage: (languageCode) => {
+          detectedLangRef.current = languageCode;
+          const partial = selectPartial(useSegmentStore.getState().segments, lane.role);
+          if (partial) useSegmentStore.getState().patch(partial.id, { lang: languageCode });
+        },
+        onWarning: (message) => console.info('scribe.warning', message),
+        onInsufficientAudio: (message) => {
+          levelAlertRef.current = true;
+          setLevelAlert(true);
+          setNotice(message || '입력 소리가 없습니다.');
+        },
+        onChunkTooLarge: () => {
+          const next = Math.max(MIN_CHUNK_MS, chunkMs() - 50);
+          chunkOverrideRef.current = next;
+          const samples = Math.round((next / 1000) * SAMPLE_RATE);
+          for (const item of lanesRef.current) item.capture?.setChunkSamples(samples);
+          options.onChunkMsChange(next);
+          setNotice(`청크가 너무 커서 ${next}ms로 줄였습니다.`);
+        },
+        onPartialLost: () => {
+          const partial = selectPartial(useSegmentStore.getState().segments, lane.role);
+          if (!partial || partial.sourceText.trim().length <= 2) return;
+          if (lane.diarize) {
+            armPending(lane, lane.nextIndex, partial.sourceText, partial.lang);
+            lane.nextIndex += 1;
+            return;
+          }
+          acceptCommit({
+            lane: lane.role,
+            sourceKind: lane.sourceKind,
+            text: partial.sourceText,
+            lang: partial.lang,
+            speaker: lane.fixedSpeaker ?? undefined,
+            usePartial: true,
+          });
+        },
+      },
+    });
+    lane.scribe = scribe;
+    return scribe;
+  };
+
+  const start = async () => {
+    if (phaseRef.current === 'starting' || phaseRef.current === 'live' || phaseRef.current === 'stopping') return;
+    setError(null);
+    setNotice(null);
+    setGuide(null);
+    setLevelAlert(false);
+    levelAlertRef.current = false;
+    if (!options.signedInRef.current) {
+      router.push('/login?next=/');
+      return;
+    }
+    if (!options.elevenlabsConfigured || !options.anthropicConfigured) {
+      setError('API 키가 없어 실시간 전사를 시작할 수 없습니다.');
+      return;
+    }
+    const settings = options.settingsRef.current;
+    if (settings.sourceKind === 'file' && !options.videoRef.current?.src) {
+      setError('재생할 파일을 먼저 선택하세요.');
+      return;
+    }
+
+    phaseRef.current = 'starting';
+    setPhase('starting');
+    const dual = settings.sourceKind === 'dual';
+    const plans: Array<Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>> = dual
+      ? [
+        { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
+        { role: 'other', sourceKind: 'system', fixedSpeaker: '상대', diarize: false },
+      ]
+      : [{
+        role: 'single',
+        sourceKind: settings.sourceKind as CaptureKind,
+        fixedSpeaker: null,
+        diarize: settings.diarize,
+      }];
+
+    const opened: MediaStream[] = [];
+    try {
+      for (const plan of plans) {
+        const stream = await getSourceStream(plan.sourceKind, {
+          deviceId: plan.sourceKind === 'mic' ? settings.deviceId || undefined : undefined,
+          video: options.videoRef.current,
+        });
+        opened.push(stream);
+      }
+    } catch (cause) {
+      opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+      phaseRef.current = 'idle';
+      setPhase('idle');
+      if (cause instanceof SourceError && cause.code === 'NO_TAB_AUDIO') setGuide('tab');
+      else if (cause instanceof SourceError && (cause.code === 'NO_SYSTEM_AUDIO' || cause.code === 'DISPLAY_MEDIA_UNSUPPORTED')) {
+        setGuide(cause.code === 'DISPLAY_MEDIA_UNSUPPORTED' ? 'browser' : 'system');
+      }
+      setError(describeMediaError(cause));
+      return;
+    }
+
+    const continuing = Boolean(sessionIdRef.current) && !endedRef.current;
+    const sessionResponse = continuing
+      ? null
+      : await fetch('/api/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sourceKind: settings.sourceKind,
+          sourceLang: settings.sourceLang,
+          targetLang: settings.targetLang,
+          quality: qualityOn(),
+        }),
+      });
+    const glossaryResponse = await fetch('/api/glossary');
+
+    if (sessionResponse && !sessionResponse.ok) {
+      opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+      phaseRef.current = 'idle';
+      setPhase('idle');
+      if (sessionResponse.status === 401) {
+        setConnection('needs-login');
+        setError('로그인이 필요합니다.');
+        router.push('/login?next=/');
+        return;
+      }
+      const body = await sessionResponse.json().catch(() => ({})) as { message?: string };
+      setError(body.message || '세션을 시작하지 못했습니다.');
+      return;
+    }
+    if (!continuing && sessionResponse) {
+      const sessionBody = await sessionResponse.json() as { sessionId: string };
+      rememberSession(sessionBody.sessionId, false);
+      useSegmentStore.getState().reset();
+      setSamples([]);
+      setRecordedSeconds(0);
+      setSessionStartedAt(Date.now());
+      audioClockRef.current = { accumulatedMs: 0, runningSince: null };
+    }
+    if (glossaryResponse.ok) {
+      const glossary = await glossaryResponse.json() as { items?: GlossaryItem[] };
+      keytermsRef.current = (glossary.items ?? []).filter((item) => item.keyterm).map((item) => item.src);
+    } else {
+      keytermsRef.current = [];
+    }
+
+    activeRef.current = true;
+    warnedSaveRef.current = false;
+    pausedRef.current = false;
+    detectedLangRef.current = undefined;
+    mediaTimeRef.current = options.videoRef.current?.currentTime;
+    draftsRef.current.clear();
+    chunkOverrideRef.current = null;
+    qualityOverrideRef.current = null;
+    speechRef.current = new Map();
+    clearPending();
+    markRunning();
+
+    const lanes: Lane[] = plans.map((plan, index) => ({
+      ...plan,
+      scribe: null,
+      capture: null,
+      stream: opened[index] ?? null,
+      ring: createRingBuffer(RING_BUFFER_MS),
+      connection: 'connecting',
+      level: 0,
+      commitPending: false,
+      nextIndex: 0,
+    }));
+    lanesRef.current = lanes;
+
+    for (const lane of lanes) {
+      const stream = lane.stream;
+      const audioTrack = stream?.getAudioTracks()[0];
+      if (audioTrack) audioTrack.onended = () => { void stopRef.current(); };
+      let levelSentAt = 0;
+      lane.capture = await startCapture(stream as MediaStream, {
+        onChunk: (audioBase64, durationMs) => {
+          if (pausedRef.current && lane.sourceKind === 'file') return;
+          const scribe = lane.scribe;
+          if (!scribe?.isReady() || lane.ring.pending > 0) {
+            lane.ring.push({ audioBase64, durationMs });
+            flushRing(lane);
+            return;
+          }
+          if (!scribe.sendAudio(audioBase64)) lane.ring.push({ audioBase64, durationMs });
+        },
+        onLevel: (rms) => {
+          lane.level = rms;
+          const now = performance.now();
+          if (now - levelSentAt > 100) {
+            levelSentAt = now;
+            publishLevel();
+          }
+          const speaking = rms >= SPEECH_RMS;
+          const clock = speech(lane.role);
+          if (speaking && !clock.wasSpeech) clock.onsetAt = Date.now();
+          clock.wasSpeech = speaking;
+          if (speaking && levelAlertRef.current) {
+            levelAlertRef.current = false;
+            setLevelAlert(false);
+          }
+        },
+      }, { chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE) });
+    }
+
+    const fileLane = lanes.find((lane) => lane.sourceKind === 'file');
+    if (fileLane && options.videoRef.current) {
+      const video = options.videoRef.current;
+      const onPause = () => {
+        pausedRef.current = true;
+        markPaused();
+        void fileLane.capture?.suspend();
+      };
+      const onPlay = () => {
+        video.playbackRate = 1;
+        pausedRef.current = false;
+        markRunning();
+        void fileLane.capture?.resume();
+      };
+      const onSeeking = () => {
+        seekingRef.current = true;
+        requestForceCommit(fileLane.role);
+      };
+      const onSeeked = () => { seekingRef.current = false; };
+      const onTime = () => {
+        if (!seekingRef.current) mediaTimeRef.current = video.currentTime;
+      };
+      const onRate = () => {
+        if (video.playbackRate !== 1) video.playbackRate = 1;
+      };
+      video.addEventListener('pause', onPause);
+      video.addEventListener('play', onPlay);
+      video.addEventListener('seeking', onSeeking);
+      video.addEventListener('seeked', onSeeked);
+      video.addEventListener('timeupdate', onTime);
+      video.addEventListener('ratechange', onRate);
+      fileBindingRef.current = { video, onPause, onPlay, onSeeking, onSeeked, onTime, onRate };
+    }
+
+    for (const lane of lanes) {
+      const scribe = bindLane(lane);
+      await scribe.start();
+      if (!activeRef.current) return;
+    }
+    if (connectionRef.current === 'error' || connectionRef.current === 'needs-login') {
+      const detail = connectionRef.current === 'needs-login' ? '로그인이 필요합니다.' : '음성 인식 연결에 실패했습니다.';
+      await stopRef.current();
+      setError(detail);
+      return;
+    }
+
+    timersRef.current.push(window.setInterval(() => {
+      for (const partial of selectPartials(useSegmentStore.getState().segments)) {
+        if (Date.now() - partial.startedAt >= PARTIAL_FORCE_COMMIT_MS) {
+          requestForceCommit(partial.lane as LaneRole | undefined);
+        }
+      }
+    }, 500));
+    timersRef.current.push(window.setInterval(() => { void persistSegments(); }, 10_000));
+
+    phaseRef.current = 'live';
+    setPhase('live');
+  };
+
+  const newNote = () => {
+    if (phaseRef.current === 'live' || phaseRef.current === 'starting' || phaseRef.current === 'stopping') return;
+    sessionIdRef.current = null;
+    endedRef.current = true;
+    localStorage.removeItem(SESSION_KEY);
+    setNoteId(null);
+    setRecordedSeconds(0);
+    setSessionStartedAt(null);
+    setConnection('idle');
+    connectionRef.current = 'idle';
+    setConnectionDetail(null);
+    setNotice(null);
+    setError(null);
+    audioClockRef.current = { accumulatedMs: 0, runningSince: null };
+    useSegmentStore.getState().reset();
+  };
+
+  const openNote = async (sessionId: string) => {
+    if (phaseRef.current === 'live' || phaseRef.current === 'starting' || phaseRef.current === 'stopping') return;
+    const [sessionResponse, segmentResponse] = await Promise.all([
+      fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' }),
+      fetch(`/api/sessions/${sessionId}/segments`, { cache: 'no-store' }),
+    ]);
+    if (!sessionResponse.ok || !segmentResponse.ok) return;
+    if (activeRef.current) return;
+    const loaded = await sessionResponse.json() as {
+      startedAt: string;
+      endedAt: string | null;
+      audioSeconds: number | null;
+    };
+    const body = await segmentResponse.json() as { segments?: Segment[] };
+    const segments = (body.segments ?? []).filter((segment) => segment.status !== 'partial');
+    rememberSession(sessionId, Boolean(loaded.endedAt));
+    useSegmentStore.getState().hydrate(segments);
+    setSessionStartedAt(new Date(loaded.startedAt).getTime());
+    const seconds = typeof loaded.audioSeconds === 'number' ? loaded.audioSeconds : 0;
+    setRecordedSeconds(seconds);
+    audioClockRef.current = { accumulatedMs: seconds * 1000, runningSince: null };
+    setError(null);
+    if (!loaded.endedAt) {
+      setConnection('closed');
+      setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 이어서 듣습니다.');
+      return;
+    }
+    setConnection('idle');
+    connectionRef.current = 'idle';
+    setConnectionDetail(null);
+    setNotice(null);
+  };
+
+  const retrySegment = (segmentId: number) => {
+    const segment = useSegmentStore.getState().segments.find((item) => item.id === segmentId);
+    if (!segment || !sessionIdRef.current) return;
+    useSegmentStore.getState().patch(segmentId, {
+      status: 'committed',
+      translatedText: '',
+      errorMessage: undefined,
+      firstTokenAt: undefined,
+    });
+    queue().enqueue({ segmentId, text: segment.sourceText, sourceLang: segment.lang });
+  };
+
+  return {
+    phase,
+    connection,
+    connectionDetail,
+    level,
+    levelAlert,
+    error,
+    notice,
+    guide,
+    samples,
+    sessionStartedAt,
+    noteId,
+    recordedSeconds,
+    start,
+    stop,
+    newNote,
+    openNote,
+    retrySegment,
+    clearGuide: () => setGuide(null),
+    clearNotice: () => setNotice(null),
+  };
+}
