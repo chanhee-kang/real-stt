@@ -168,7 +168,17 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
                 finished = true;
                 break;
               }
-              const parsed = JSON.parse(data) as { delta?: string };
+              let parsed: { delta?: string; error?: string };
+              try {
+                parsed = JSON.parse(data) as { delta?: string; error?: string };
+              } catch {
+                fail(job, '번역 응답을 읽지 못했습니다.', true);
+                return;
+              }
+              if (parsed.error) {
+                fail(job, parsed.error, true);
+                return;
+              }
               if (!parsed.delta) continue;
               if (!sawToken) {
                 sawToken = true;
@@ -180,6 +190,10 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
             }
           }
           if (job.generation !== generation) return;
+          if (!raw.trim()) {
+            fail(job, '번역 결과가 비어 있습니다. ANTHROPIC_API_KEY와 CLAUDE_MODEL_REALTIME을 확인하세요.', true);
+            return;
+          }
           options.onDone(job.segmentId, cleanTranslation(raw, job.text));
           return;
         } catch (error) {
@@ -194,8 +208,7 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
             return;
           }
           if (isAbortError(error)) return;
-          const message = error instanceof Error ? error.message : '번역에 실패했습니다.';
-          fail(job, message, true);
+          fail(job, '번역에 실패했습니다.', true);
           return;
         } finally {
           clearTimeout(timer);

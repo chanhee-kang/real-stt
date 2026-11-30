@@ -104,6 +104,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const phaseRef = useRef<Phase>('idle');
   const lanesRef = useRef<Lane[]>([]);
   const pendingRef = useRef(new Map<string, PendingCommit>());
+  const recentCommitRef = useRef(new Map<string, { text: string; at: number }>());
   const speechRef = useRef(new Map<string, SpeechClock>());
   const sessionIdRef = useRef<string | null>(null);
   const localOnlyRef = useRef(false);
@@ -270,6 +271,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     });
     if (!segment) return null;
     rememberCommit(segment, input.lane);
+    useSegmentStore.getState().patch(segment.id, { status: 'translating' });
     queue().enqueue({
       segmentId: segment.id,
       text: segment.sourceText,
@@ -632,7 +634,10 @@ export function useLiveSession(options: LiveSessionOptions) {
         onCommitted: (text, languageCode, meta) => {
           if (languageCode) detectedLangRef.current = languageCode;
           if (!lane.diarize) {
-            if (meta.timestamps) return;
+            const normalized = text.trim();
+            const recent = recentCommitRef.current.get(lane.role);
+            if (recent && recent.text === normalized && Date.now() - recent.at < 2000) return;
+            recentCommitRef.current.set(lane.role, { text: normalized, at: Date.now() });
             acceptCommit({
               lane: lane.role,
               sourceKind: lane.sourceKind,
@@ -815,6 +820,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       localOnlyRef.current = localOnly;
       rememberSession(sessionId, false);
       useSegmentStore.getState().reset();
+      recentCommitRef.current.clear();
       setSamples([]);
       setRecordedSeconds(0);
       setSessionStartedAt(Date.now());
@@ -1031,7 +1037,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     const segment = useSegmentStore.getState().segments.find((item) => item.id === segmentId);
     if (!segment || !sessionIdRef.current) return;
     useSegmentStore.getState().patch(segmentId, {
-      status: 'committed',
+      status: 'translating',
       translatedText: '',
       errorMessage: undefined,
       firstTokenAt: undefined,

@@ -14,12 +14,15 @@ export function storeTranscriptsEnabled(): boolean {
   return process.env.STORE_TRANSCRIPTS !== 'false';
 }
 
+export const FALLBACK_REALTIME_MODEL = 'claude-haiku-4-5';
+export const FALLBACK_QUALITY_MODEL = 'claude-sonnet-4-5';
+
 export function realtimeModel(): string {
-  return process.env.CLAUDE_MODEL_REALTIME?.trim() || 'claude-haiku-5-5';
+  return process.env.CLAUDE_MODEL_REALTIME?.trim() || FALLBACK_REALTIME_MODEL;
 }
 
 export function qualityModel(): string {
-  return process.env.CLAUDE_MODEL_QUALITY?.trim() || 'claude-sonnet-5-5';
+  return process.env.CLAUDE_MODEL_QUALITY?.trim() || FALLBACK_QUALITY_MODEL;
 }
 
 export function sttModel(): string {

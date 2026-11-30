@@ -178,13 +178,16 @@ function SegmentRow({
           <p className="mt-[0.35em] text-[0.82em] text-muted">번역 중</p>
         )}
         {segment.status === 'failed' && (
-          <button
-            type="button"
-            onClick={() => onRetry(segment.id)}
-            className="mt-2 text-xs text-record"
-          >
-            번역 실패 · 다시 시도
-          </button>
+          <div className="mt-2">
+            <p className="text-xs text-record">{segment.errorMessage || '번역에 실패했습니다.'}</p>
+            <button
+              type="button"
+              onClick={() => onRetry(segment.id)}
+              className="mt-1 text-xs text-record"
+            >
+              다시 시도
+            </button>
+          </div>
         )}
         {fileMode && !partial && typeof segment.mediaTime === 'number' && (
           <button
