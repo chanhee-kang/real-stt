@@ -106,6 +106,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const pendingRef = useRef(new Map<string, PendingCommit>());
   const speechRef = useRef(new Map<string, SpeechClock>());
   const sessionIdRef = useRef<string | null>(null);
+  const localOnlyRef = useRef(false);
   const endedRef = useRef(true);
   const restoredRef = useRef(false);
   const pausedRef = useRef(false);
@@ -429,6 +430,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   };
 
   const persistSegments = async () => {
+    if (localOnlyRef.current) return;
     const sessionId = sessionIdRef.current;
     const body = checkpointBody();
     if (!sessionId || !body) return;
@@ -498,7 +500,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     const sessionId = sessionIdRef.current;
     try {
       await persistSegments();
-      if (sessionId) {
+      if (sessionId && !localOnlyRef.current) {
         endedRef.current = true;
         await fetch(`/api/sessions/${sessionId}`, {
           method: 'PATCH',
@@ -766,7 +768,10 @@ export function useLiveSession(options: LiveSessionOptions) {
       return;
     }
 
+    let glossaryResponse: Response;
+    try {
     const continuing = Boolean(sessionIdRef.current) && !endedRef.current;
+    const localFallback = '데이터베이스에 저장하지 않고 이 브라우저에서만 녹음합니다. 노트를 남기려면 Vercel의 DATABASE_URL을 확인하세요.';
     const sessionResponse = continuing
       ? null
       : await fetch('/api/sessions', {
@@ -779,31 +784,44 @@ export function useLiveSession(options: LiveSessionOptions) {
           quality: qualityOn(),
         }),
       });
-    const glossaryResponse = await fetch('/api/glossary');
+    glossaryResponse = await fetch('/api/glossary');
 
     if (sessionResponse && !sessionResponse.ok) {
-      opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
-      phaseRef.current = 'idle';
-      setPhase('idle');
-      void parkAudioContext();
-      if (sessionResponse.status === 401) {
-        setConnection('needs-login');
-        setError('로그인이 필요합니다.');
-        router.push('/login?next=/');
+      const body = await sessionResponse.json().catch(() => ({})) as { error?: string; message?: string };
+      const databaseDown = sessionResponse.status >= 500
+        || body.error === 'not_configured'
+        || (body.error ?? '').startsWith('database');
+      if (!databaseDown) {
+        opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+        phaseRef.current = 'idle';
+        setPhase('idle');
+        void parkAudioContext();
+        if (sessionResponse.status === 401) {
+          setConnection('needs-login');
+          setError('로그인이 필요합니다.');
+          router.push('/login?next=/');
+          return;
+        }
+        setError(body.message || '세션을 시작하지 못했습니다.');
         return;
       }
-      const body = await sessionResponse.json().catch(() => ({})) as { message?: string };
-      setError(body.message || '세션을 시작하지 못했습니다.');
-      return;
     }
-    if (!continuing && sessionResponse) {
-      const sessionBody = await sessionResponse.json() as { sessionId: string };
-      rememberSession(sessionBody.sessionId, false);
+    if (!continuing) {
+      const sessionBody = sessionResponse?.ok
+        ? await sessionResponse.json() as { sessionId?: string; localOnly?: boolean; message?: string }
+        : { localOnly: true };
+      const localOnly = Boolean(sessionBody.localOnly) || !sessionBody.sessionId;
+      const sessionId = sessionBody.sessionId || crypto.randomUUID();
+      localOnlyRef.current = localOnly;
+      rememberSession(sessionId, false);
       useSegmentStore.getState().reset();
       setSamples([]);
       setRecordedSeconds(0);
       setSessionStartedAt(Date.now());
       audioClockRef.current = { accumulatedMs: 0, runningSince: null };
+      if (localOnly) setNotice(sessionBody.message || localFallback);
+    } else {
+      localOnlyRef.current = false;
     }
     if (glossaryResponse.ok) {
       const glossary = await glossaryResponse.json() as { items?: GlossaryItem[] };
@@ -944,11 +962,24 @@ export function useLiveSession(options: LiveSessionOptions) {
 
     phaseRef.current = 'live';
     setPhase('live');
+    } catch (cause) {
+      opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+      releaseFileBinding();
+      releaseLanes();
+      clearTimers();
+      markPaused();
+      activeRef.current = false;
+      phaseRef.current = 'idle';
+      setPhase('idle');
+      void parkAudioContext();
+      setError(describeMediaError(cause));
+    }
   };
 
   const newNote = () => {
     if (phaseRef.current === 'live' || phaseRef.current === 'starting' || phaseRef.current === 'stopping') return;
     sessionIdRef.current = null;
+    localOnlyRef.current = false;
     endedRef.current = true;
     localStorage.removeItem(SESSION_KEY);
     setNoteId(null);

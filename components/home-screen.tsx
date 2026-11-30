@@ -236,7 +236,6 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         : segments.length === 0
           ? 'empty'
           : 'reading';
-  const keysReady = elevenlabsConfigured && anthropicConfigured;
   const latest = segments[segments.length - 1];
   const meter = Math.min(100, Math.round(Math.sqrt(session.level) * 220));
   const elapsedMs = live
@@ -289,6 +288,9 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
 
   const currentNote = visibleNotes.find((note) => note.id === session.noteId);
   const noteTitle = currentNote ? noteLabel(currentNote) : '새 노트';
+  const buttonStatus = session.error
+    || session.notice
+    || (session.connectionDetail && session.connection !== 'open' ? session.connectionDetail : null);
   const recordLabel = session.phase === 'live'
     ? '정지'
     : session.phase === 'starting'
@@ -634,14 +636,17 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           <button
             type="button"
             onClick={onPrimary}
-            disabled={session.phase === 'starting' || session.phase === 'stopping' || email === undefined || (Boolean(email) && !live && !keysReady)}
+            disabled={session.phase === 'starting' || session.phase === 'stopping' || email === undefined}
             className={`record-button touch-manipulation ${session.phase === 'live' ? 'is-recording' : ''}`}
             aria-label={recordLabel}
             aria-pressed={session.phase === 'live'}
           >
             {session.phase === 'live' || session.phase === 'stopping' ? <span className="block size-4 rounded-[2px] bg-white" /> : null}
           </button>
-          <p className="text-xs text-muted">{session.phase === 'live' ? '녹음 중' : recordLabel}{session.connectionDetail && session.connection !== 'open' ? ` · ${session.connectionDetail}` : ''}</p>
+          <p className={`max-w-md px-4 text-center text-xs ${session.error ? 'text-record' : 'text-muted'}`}>
+            {session.phase === 'live' ? '녹음 중' : recordLabel}
+            {buttonStatus ? ` · ${buttonStatus}` : ''}
+          </p>
         </div>
       </footer>
       {session.guide && <ShareGuide kind={session.guide} onClose={session.clearGuide} />}

@@ -1,7 +1,8 @@
+import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { recordUsage, withUser } from '@/lib/server/auth';
 import { query } from '@/lib/server/db';
-import { json, readJson } from '@/lib/server/http';
+import { HttpError, json, readJson, sanitizeDatabaseDetail } from '@/lib/server/http';
 
 const bodySchema = z.object({
   sourceKind: z.enum(['mic', 'tab', 'system', 'file', 'dual']),
@@ -51,19 +52,33 @@ export async function GET() {
   });
 }
 
+const LOCAL_RECORDING_MESSAGE = '데이터베이스에 저장하지 않고 이 브라우저에서만 녹음합니다. 노트를 남기려면 Vercel의 DATABASE_URL을 확인하세요.';
+
 export async function POST(request: Request) {
   return withUser(async (user) => {
     const body = await readJson(request, bodySchema);
     const sourceLang = !body.sourceLang || body.sourceLang === 'auto' ? null : body.sourceLang;
-    const rows = await query<{ id: string }>(
-      `INSERT INTO sessions (user_id, source_kind, source_lang, target_lang, quality)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id`,
-      [user.id, body.sourceKind, sourceLang, body.targetLang, body.quality],
-    );
-    const sessionId = rows[0]?.id;
-    if (!sessionId) throw new Error('session insert failed');
-    await recordUsage({ userId: user.id, sessionId, kind: 'session' });
-    return json({ sessionId });
+    try {
+      const rows = await query<{ id: string }>(
+        `INSERT INTO sessions (user_id, source_kind, source_lang, target_lang, quality)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id`,
+        [user.id, body.sourceKind, sourceLang, body.targetLang, body.quality],
+      );
+      const sessionId = rows[0]?.id;
+      if (!sessionId) throw new Error('session insert failed');
+      try {
+        await recordUsage({ userId: user.id, sessionId, kind: 'session' });
+      } catch (error) {
+        const detail = sanitizeDatabaseDetail(error instanceof Error ? error.message : 'usage error');
+        console.error('session.usage', detail);
+      }
+      return json({ sessionId, localOnly: false });
+    } catch (error) {
+      if (error instanceof HttpError && error.status < 500) throw error;
+      const detail = sanitizeDatabaseDetail(error instanceof Error ? error.message : 'database error');
+      console.error('session.local', detail);
+      return json({ sessionId: randomUUID(), localOnly: true, message: LOCAL_RECORDING_MESSAGE });
+    }
   });
 }

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { cookies } from 'next/headers';
 import { query } from '@/lib/server/db';
-import { errorResponse, HttpError } from '@/lib/server/http';
+import { errorResponse, HttpError, sanitizeDatabaseDetail } from '@/lib/server/http';
 
 export const SESSION_COOKIE = 'lt_session';
 const SESSION_DAYS = 14;
@@ -89,15 +89,21 @@ export async function requireUser(): Promise<AuthUser> {
 
 async function persistAccessUser(user: AuthUser): Promise<AuthUser> {
   if (user.id !== ACCESS_USER_ID) return user;
-  const rows = await query<{ id: string }>(
-    `INSERT INTO users (id, email) VALUES ($1, $2)
-     ON CONFLICT (email) DO UPDATE SET email = users.email
-     RETURNING id`,
-    [ACCESS_USER_ID, ACCESS_EMAIL],
-  );
-  const id = rows[0]?.id;
-  if (!id) throw new HttpError(500, '사용자를 만들지 못했습니다.');
-  return { id, email: ACCESS_EMAIL };
+  try {
+    const rows = await query<{ id: string }>(
+      `INSERT INTO users (id, email) VALUES ($1, $2)
+       ON CONFLICT (email) DO UPDATE SET email = users.email
+       RETURNING id`,
+      [ACCESS_USER_ID, ACCESS_EMAIL],
+    );
+    const id = rows[0]?.id;
+    if (!id) return user;
+    return { id, email: ACCESS_EMAIL };
+  } catch (error) {
+    const detail = sanitizeDatabaseDetail(error instanceof Error ? error.message : 'database error');
+    console.error('access-user.persist', detail);
+    return user;
+  }
 }
 
 export async function withUser(handler: (user: AuthUser) => Promise<Response>): Promise<Response> {

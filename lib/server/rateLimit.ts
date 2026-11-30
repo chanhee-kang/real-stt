@@ -1,7 +1,17 @@
 import { query } from '@/lib/server/db';
-import { HttpError } from '@/lib/server/http';
+import { HttpError, sanitizeDatabaseDetail } from '@/lib/server/http';
 
 export async function enforceRateLimit(userId: string, route: 'translate' | 'stt-token', limit: number): Promise<void> {
+  try {
+    await limitWindow(userId, route, limit);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 429) throw error;
+    const detail = sanitizeDatabaseDetail(error instanceof Error ? error.message : 'database error');
+    console.error('rate-limit.skipped', detail);
+  }
+}
+
+async function limitWindow(userId: string, route: 'translate' | 'stt-token', limit: number): Promise<void> {
   await query(`DELETE FROM rate_limits WHERE window_start < now() - interval '5 minutes'`);
   const rows = await query<{ count: number }>(
     `INSERT INTO rate_limits (user_id, route, window_start, count)
