@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { accessCredentialsMatch, openSession } from '@/lib/server/auth';
+import { accessCredentialsMatch, openAccessSession, openSession } from '@/lib/server/auth';
 import { errorResponse, HttpError, json, readJson } from '@/lib/server/http';
 
 const bodySchema = z.object({
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
       if (!accessCredentialsMatch(email, body.password)) {
         throw new HttpError(401, '이메일 또는 비밀번호가 올바르지 않습니다.', 'unauthorized');
       }
-      await openSession(email);
+      await openAccessSession();
       return json({ email });
     }
     const parsed = emailSchema.safeParse(email);
