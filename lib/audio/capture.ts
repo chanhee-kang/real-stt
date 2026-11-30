@@ -1,3 +1,4 @@
+import { isIosDevice } from '@/lib/audio/sources';
 import { SAMPLE_RATE } from '@/lib/types';
 
 export type CaptureHandlers = {
@@ -13,6 +14,88 @@ export type CaptureHandle = {
   getChunkSamples: () => number;
 };
 
+type AudioContextConstructor = typeof AudioContext;
+
+let sharedContext: AudioContext | null = null;
+let workletReady: Promise<void> | null = null;
+let captureUsers = 0;
+let suspendHolds = 0;
+let gestureResumeInstalled = false;
+
+function audioContextConstructor(): AudioContextConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const scoped = window as Window & { webkitAudioContext?: AudioContextConstructor };
+  return window.AudioContext ?? scoped.webkitAudioContext ?? null;
+}
+
+function createAudioContext(Ctor: AudioContextConstructor): AudioContext {
+  const ios = typeof navigator !== 'undefined' && isIosDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
+  if (ios) return new Ctor();
+  try {
+    return new Ctor({ sampleRate: SAMPLE_RATE });
+  } catch {
+    return new Ctor();
+  }
+}
+
+function shouldAutoResume(): boolean {
+  return captureUsers > 0 && suspendHolds === 0;
+}
+
+function onSharedState(): void {
+  const context = sharedContext;
+  if (!context || !shouldAutoResume() || context.state !== 'suspended') return;
+  void context.resume().catch(() => undefined);
+}
+
+function installGestureResume(): void {
+  if (gestureResumeInstalled || typeof document === 'undefined') return;
+  gestureResumeInstalled = true;
+  const kick = () => {
+    if (!shouldAutoResume()) return;
+    const context = sharedContext;
+    if (context && context.state === 'suspended') void context.resume().catch(() => undefined);
+  };
+  document.addEventListener('pointerdown', kick, true);
+  document.addEventListener('touchend', kick, true);
+  document.addEventListener('keydown', kick, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') kick();
+  });
+}
+
+export function primeAudioContext(): void {
+  installGestureResume();
+  const Ctor = audioContextConstructor();
+  if (!Ctor) return;
+  if (!sharedContext || sharedContext.state === 'closed') {
+    sharedContext = createAudioContext(Ctor);
+    workletReady = null;
+    suspendHolds = 0;
+    sharedContext.addEventListener('statechange', onSharedState);
+  }
+  if (sharedContext.state === 'suspended') void sharedContext.resume().catch(() => undefined);
+}
+
+export async function parkAudioContext(): Promise<void> {
+  if (captureUsers > 0) return;
+  const context = sharedContext;
+  if (context && context.state === 'running') await context.suspend().catch(() => undefined);
+}
+
+async function ensureWorklet(context: AudioContext): Promise<void> {
+  if (!context.audioWorklet) {
+    throw new Error('이 브라우저는 실시간 오디오 처리를 지원하지 않습니다. Safari 또는 Chrome을 최신 버전으로 업데이트하세요.');
+  }
+  if (!workletReady) {
+    workletReady = context.audioWorklet.addModule('/worklets/pcm16-writer.js').catch((error: unknown) => {
+      workletReady = null;
+      throw error;
+    });
+  }
+  await workletReady;
+}
+
 function toBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const characters = new Array<string>(bytes.length);
@@ -27,9 +110,22 @@ export async function startCapture(
   handlers: CaptureHandlers,
   options?: { chunkSamples?: number },
 ): Promise<CaptureHandle> {
-  const context = new AudioContext({ sampleRate: SAMPLE_RATE });
-  if (context.state === 'suspended') await context.resume();
-  await context.audioWorklet.addModule('/worklets/pcm16-writer.js');
+  primeAudioContext();
+  const context = sharedContext;
+  if (!context) throw new Error('이 브라우저는 오디오 처리를 지원하지 않습니다.');
+  if (context.state === 'suspended') {
+    await Promise.race([
+      context.resume().catch(() => undefined),
+      new Promise<void>((resolve) => { window.setTimeout(resolve, 500); }),
+    ]);
+  }
+  captureUsers += 1;
+  try {
+    await ensureWorklet(context);
+  } catch (error) {
+    captureUsers = Math.max(0, captureUsers - 1);
+    throw error;
+  }
 
   let chunkSamples = options?.chunkSamples ?? 1600;
   const source = context.createMediaStreamSource(stream);
@@ -45,8 +141,12 @@ export async function startCapture(
     handlers.onChunk(toBase64(event.data), durationMs);
   };
 
+  const silent = context.createGain();
+  silent.gain.value = 0;
   source.connect(analyser);
   analyser.connect(node);
+  node.connect(silent);
+  silent.connect(context.destination);
 
   const samples = new Float32Array(analyser.fftSize);
   let frame = 0;
@@ -69,17 +169,28 @@ export async function startCapture(
       node.port.postMessage({ chunkSamples: next });
     },
     suspend: async () => {
+      suspendHolds += 1;
       if (context.state === 'running') await context.suspend();
     },
     resume: async () => {
-      if (context.state === 'suspended') await context.resume();
+      suspendHolds = Math.max(0, suspendHolds - 1);
+      if (suspendHolds === 0 && context.state === 'suspended') await context.resume();
     },
     stop: async () => {
       cancelAnimationFrame(frame);
       source.disconnect();
       analyser.disconnect();
       node.disconnect();
-      await context.close();
+      silent.disconnect();
+      node.port.onmessage = null;
+      captureUsers = Math.max(0, captureUsers - 1);
+      if (captureUsers === 0) {
+        suspendHolds = 0;
+        workletReady = null;
+        context.removeEventListener('statechange', onSharedState);
+        if (sharedContext === context) sharedContext = null;
+        await context.close();
+      }
     },
   };
 }

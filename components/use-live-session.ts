@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { startCapture, type CaptureHandle } from '@/lib/audio/capture';
+import { parkAudioContext, primeAudioContext, startCapture, type CaptureHandle } from '@/lib/audio/capture';
 import { createRingBuffer, type RingBuffer } from '@/lib/audio/ringBuffer';
 import { describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
 import type { LatencySample } from '@/lib/metrics/stats';
@@ -700,21 +700,25 @@ export function useLiveSession(options: LiveSessionOptions) {
 
   const start = async () => {
     if (phaseRef.current === 'starting' || phaseRef.current === 'live' || phaseRef.current === 'stopping') return;
+    primeAudioContext();
     setError(null);
     setNotice(null);
     setGuide(null);
     setLevelAlert(false);
     levelAlertRef.current = false;
     if (!options.signedInRef.current) {
+      void parkAudioContext();
       router.push('/login?next=/');
       return;
     }
     if (!options.elevenlabsConfigured || !options.anthropicConfigured) {
+      void parkAudioContext();
       setError('API 키가 없어 실시간 전사를 시작할 수 없습니다.');
       return;
     }
     const settings = options.settingsRef.current;
     if (settings.sourceKind === 'file' && !options.videoRef.current?.src) {
+      void parkAudioContext();
       setError('재생할 파일을 먼저 선택하세요.');
       return;
     }
@@ -745,8 +749,11 @@ export function useLiveSession(options: LiveSessionOptions) {
       }
     } catch (cause) {
       opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+      const video = options.videoRef.current;
+      if (settings.sourceKind === 'file' && video && !video.paused) video.pause();
       phaseRef.current = 'idle';
       setPhase('idle');
+      void parkAudioContext();
       if (cause instanceof SourceError && cause.code === 'NO_TAB_AUDIO') setGuide('tab');
       else if (cause instanceof SourceError && (cause.code === 'NO_SYSTEM_AUDIO' || cause.code === 'DISPLAY_MEDIA_UNSUPPORTED')) {
         setGuide(cause.code === 'DISPLAY_MEDIA_UNSUPPORTED' ? 'browser' : 'system');
@@ -774,6 +781,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
       phaseRef.current = 'idle';
       setPhase('idle');
+      void parkAudioContext();
       if (sessionResponse.status === 401) {
         setConnection('needs-login');
         setError('로그인이 필요합니다.');
@@ -825,6 +833,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     }));
     lanesRef.current = lanes;
 
+    try {
     for (const lane of lanes) {
       const stream = lane.stream;
       const audioTrack = stream?.getAudioTracks()[0];
@@ -898,6 +907,18 @@ export function useLiveSession(options: LiveSessionOptions) {
       const scribe = bindLane(lane);
       await scribe.start();
       if (!activeRef.current) return;
+    }
+    } catch (cause) {
+      releaseFileBinding();
+      releaseLanes();
+      clearTimers();
+      markPaused();
+      activeRef.current = false;
+      phaseRef.current = 'idle';
+      setPhase('idle');
+      void parkAudioContext();
+      setError(describeMediaError(cause));
+      return;
     }
     if (connectionRef.current === 'error' || connectionRef.current === 'needs-login') {
       const detail = connectionRef.current === 'needs-login' ? '로그인이 필요합니다.' : '음성 인식 연결에 실패했습니다.';

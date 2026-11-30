@@ -62,11 +62,11 @@ export function TranscriptPane({
       <div
         ref={scrollerRef}
         onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-8 py-8 md:px-14"
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-8 md:py-8 lg:px-14"
       >
         <StageLine stage={stage} liveLabel={liveLabel} detail={detail} hasText={segments.length > 0} />
         {segments.length === 0 && stage !== 'error' && stage !== 'reconnecting' ? (
-          <div className="flex min-h-[16rem] flex-1 flex-col justify-center">
+          <div className="flex min-h-[8rem] flex-1 flex-col justify-center md:min-h-[16rem]">
             {stage === 'listening' ? (
               <>
                 <p className="text-sm text-muted">녹음 중</p>

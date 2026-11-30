@@ -32,6 +32,8 @@ body {
   font-family: var(--font-sans);
   font-weight: 400;
   overflow-x: clip;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 button,
@@ -114,6 +116,7 @@ select.underline-control {
 
 .quiet-action {
   display: inline-flex;
+  flex: none;
   align-items: center;
   height: 2rem;
   border: 0;
@@ -122,6 +125,7 @@ select.underline-control {
   padding: 0 0.15rem;
   color: var(--color-ink);
   font-size: 0.75rem;
+  white-space: nowrap;
 }
 
 .text-toggle {
@@ -391,4 +395,31 @@ select.underline-control {
 
 @keyframes record-pulse {
   50% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--color-record) 8%, transparent); }
+}
+
+@media (max-width: 767px) {
+  .field {
+    flex: 1 1 calc(50% - 0.75rem);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .underline-control,
+  select.underline-control,
+  .file-pick {
+    width: 100%;
+    max-width: 100%;
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+
+  .quiet-action,
+  .text-toggle {
+    min-height: 2.75rem;
+  }
+
+  .export-menu-list {
+    right: 0;
+    left: auto;
+  }
 }

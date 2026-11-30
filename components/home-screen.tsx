@@ -9,7 +9,8 @@ import { TranscriptPane } from '@/components/transcript-pane';
 import { useLiveSession } from '@/components/use-live-session';
 import { useDeskPreferences } from '@/lib/client/preferences';
 import { useTheme } from '@/lib/client/theme';
-import { listAudioInputs } from '@/lib/audio/sources';
+import { primeAudioContext } from '@/lib/audio/capture';
+import { describeMediaError, getMicrophoneStream, listAudioInputs, readMediaCapabilities, type MediaCapabilities } from '@/lib/audio/sources';
 import { downloadText } from '@/lib/export/download';
 import { toSrt } from '@/lib/export/srt';
 import { toTxt, type TxtVariant } from '@/lib/export/txt';
@@ -83,6 +84,17 @@ function formatNoteWhen(iso: string): string {
   }).format(new Date(iso));
 }
 
+function subscribeMedia(): () => void {
+  return () => {};
+}
+
+function sourceAllowed(kind: SourceKind, media: MediaCapabilities | null): boolean {
+  if (!media) return true;
+  if (kind === 'tab') return media.tabAudio;
+  if (kind === 'system' || kind === 'dual') return media.systemAudio;
+  return true;
+}
+
 function noteLabel(note: NoteItem): string {
   const text = note.preview?.trim();
   if (!text) return formatNoteWhen(note.startedAt);
@@ -94,7 +106,9 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const latencyTools = new URLSearchParams(search).get('latency') === '1';
   const [preferences, setPreferences] = useDeskPreferences();
   const [theme, setTheme] = useTheme();
-  const { sourceKind, sourceLang, targetLang, displayMode, fontSize, diarize } = preferences;
+  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize } = preferences;
+  const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
+  const sourceKind = sourceAllowed(preferredSource, media) ? preferredSource : 'mic';
   const [deviceId, setDeviceId] = useState('');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [quality, setQuality] = useState(false);
@@ -104,6 +118,8 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const [showLatency, setShowLatency] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [codecError, setCodecError] = useState<string | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [deviceNote, setDeviceNote] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [elapsedExtra, setElapsedExtra] = useState(0);
@@ -126,7 +142,10 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
     onChunkMsChange: setChunkMs,
   });
 
-  const setSourceKind = (next: SourceKind) => setPreferences({ sourceKind: next });
+  const setSourceKind = (next: SourceKind) => {
+    if (!sourceAllowed(next, media)) return;
+    setPreferences({ sourceKind: next });
+  };
   const setSourceLang = (next: string) => setPreferences({ sourceLang: next });
   const setTargetLang = (next: string) => setPreferences({ targetLang: next });
   const setDisplayMode = (next: DisplayMode) => setPreferences({ displayMode: next });
@@ -155,6 +174,15 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
     window.addEventListener('auth-changed', onAuth);
     return () => window.removeEventListener('auth-changed', onAuth);
   }, []);
+
+  useEffect(() => {
+    if (!notesOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotesOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [notesOpen]);
 
   const live = session.phase === 'live' || session.phase === 'starting';
 
@@ -194,11 +222,12 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
 
   const refreshDevices = async () => {
     try {
-      const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const probe = await getMicrophoneStream();
       probe.getTracks().forEach((track) => track.stop());
       setDevices(await listAudioInputs());
+      setDeviceNote(null);
     } catch (cause) {
-      console.info('devices', cause);
+      setDeviceNote(describeMediaError(cause));
     }
   };
 
@@ -226,6 +255,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
       void session.stop();
       return;
     }
+    primeAudioContext();
     if (!email) {
       router.push('/login?next=/');
       return;
@@ -243,18 +273,46 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         ? '정지 중'
         : '녹음';
 
+  const exportMenu = () => (
+    <details className="export-menu">
+      <summary className="cursor-pointer text-sm text-ink">내보내기</summary>
+      <div className="export-menu-list">
+        <button type="button" onClick={() => exportTranscript('txt', 'bilingual')}>TXT 대역</button>
+        <button type="button" onClick={() => exportTranscript('txt', 'translation')}>TXT 번역</button>
+        <button type="button" onClick={() => exportTranscript('txt', 'source')}>TXT 원문</button>
+        <button type="button" onClick={() => exportTranscript('srt')}>SRT</button>
+      </div>
+    </details>
+  );
+
   return (
-    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-paper text-ink">
-      <aside className="flex w-[272px] shrink-0 flex-col border-r border-line bg-paper">
-        <div className="px-5 pb-3 pt-5">
+    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
+      {notesOpen && (
+        <button
+          type="button"
+          className="fixed inset-0 z-30 bg-ink/40 md:hidden"
+          aria-label="노트 목록 닫기"
+          onClick={() => setNotesOpen(false)}
+        />
+      )}
+      <aside className={`${notesOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-40 h-dvh w-[min(18.5rem,88vw)] flex-col border-r border-line bg-paper pt-[env(safe-area-inset-top)] md:static md:flex md:h-auto md:w-[272px] md:pt-0`}>
+        <div className="flex items-center justify-between px-5 pb-3 pt-5">
+          <div>
           <p className="text-[15px] font-medium tracking-tight">실시간 번역</p>
           <button
             type="button"
-            onClick={() => session.newNote()}
+            onClick={() => {
+              setNotesOpen(false);
+              session.newNote();
+            }}
             disabled={live}
             className="mt-4 text-sm text-ink disabled:text-muted"
           >
             + 새 노트
+          </button>
+          </div>
+          <button type="button" className="h-11 px-2 text-sm text-muted md:hidden" onClick={() => setNotesOpen(false)}>
+            닫기
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -272,7 +330,10 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
                   <button
                     type="button"
                     disabled={live}
-                    onClick={() => void session.openNote(note.id)}
+                    onClick={() => {
+                      setNotesOpen(false);
+                      void session.openNote(note.id);
+                    }}
                     className={`w-full rounded-lg px-3 py-2.5 text-left disabled:opacity-60 ${selected ? 'bg-soft' : 'hover:bg-soft'}`}
                   >
                     <span className="block truncate text-sm text-ink">{noteLabel(note)}</span>
@@ -314,8 +375,28 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           )}
         </div>
       </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex flex-col gap-2 px-8 pt-5 md:px-14">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex items-center gap-2 px-4 pt-3 md:hidden">
+        <button
+          type="button"
+          className="grid h-11 w-11 shrink-0 place-items-center"
+          aria-label="노트 목록"
+          aria-expanded={notesOpen}
+          onClick={() => setNotesOpen(true)}
+        >
+          <span className="flex flex-col gap-1" aria-hidden="true">
+            <span className="block h-px w-4 bg-ink" />
+            <span className="block h-px w-4 bg-ink" />
+            <span className="block h-px w-4 bg-ink" />
+          </span>
+        </button>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-base font-medium">{noteTitle}</h1>
+          <p className="text-xs text-muted">{CONNECTION_LABEL[session.connection]}</p>
+        </div>
+        {exportMenu()}
+      </div>
+      <div className="flex flex-col gap-2 px-4 pt-4 md:px-8 md:pt-5 lg:px-14">
         {(!elevenlabsConfigured || !anthropicConfigured) && (
           <div role="alert" className="note">
             <strong>API 키가 설정되지 않았습니다.</strong>
@@ -338,32 +419,27 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         {session.notice && <p role="status" className="note">{session.notice}</p>}
       </div>
 
-      <div className="flex flex-wrap items-end justify-between gap-3 px-8 pb-2 pt-4 md:px-14">
+      <div className="hidden flex-wrap items-end justify-between gap-3 px-4 pb-2 pt-4 md:flex md:px-8 lg:px-14">
         <div>
           <h1 className="max-w-xl truncate text-lg font-medium">{noteTitle}</h1>
           <p className="mt-1 text-xs text-muted">{CONNECTION_LABEL[session.connection]}</p>
         </div>
-        <details className="export-menu">
-          <summary className="cursor-pointer text-sm text-ink">내보내기</summary>
-          <div className="export-menu-list">
-            <button type="button" onClick={() => exportTranscript('txt', 'bilingual')}>TXT 대역</button>
-            <button type="button" onClick={() => exportTranscript('txt', 'translation')}>TXT 번역</button>
-            <button type="button" onClick={() => exportTranscript('txt', 'source')}>TXT 원문</button>
-            <button type="button" onClick={() => exportTranscript('srt')}>SRT</button>
-          </div>
-        </details>
+        {exportMenu()}
       </div>
 
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-8 md:px-14">
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-4 md:px-8 lg:px-14">
         <div className="flex min-w-0 flex-1 flex-wrap items-end gap-x-4 gap-y-3">
           <label className="field">
             입력
-            <select className="underline-control min-w-[11.5rem]" value={sourceKind} disabled={live} onChange={(event) => setSourceKind(event.target.value as SourceKind)}>
-              {SOURCE_OPTIONS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            <select className="underline-control min-w-0 md:min-w-[11.5rem]" value={sourceKind} disabled={live} onChange={(event) => setSourceKind(event.target.value as SourceKind)}>
+              {SOURCE_OPTIONS.map((option) => {
+                const allowed = sourceAllowed(option.id, media);
+                return <option key={option.id} value={option.id} disabled={!allowed}>{option.label}{allowed ? '' : ' (불가)'}</option>;
+              })}
             </select>
           </label>
           {(sourceKind === 'mic' || sourceKind === 'dual') && (
-            <label className="field min-w-40">
+            <label className="field min-w-0 md:min-w-40">
               마이크
               <span className="flex items-end gap-3">
                 <select className="underline-control" value={deviceId} disabled={live} onChange={(event) => setDeviceId(event.target.value)}>
@@ -374,6 +450,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
                 </select>
                 <button type="button" className="quiet-action" onClick={() => void refreshDevices()} disabled={live}>장치</button>
               </span>
+              {deviceNote && <span className="text-xs text-record">{deviceNote}</span>}
             </label>
           )}
           <label className="field">
@@ -416,7 +493,16 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           </div>
         </div>
       </div>
-      <details className="px-8 text-xs text-muted md:px-14">
+      {media?.displayNote && (
+        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">{media.displayNote}</p>
+      )}
+      {media && sourceKind === 'file' && media.fileNote && (
+        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">{media.fileNote}</p>
+      )}
+      {media && !media.secureMic && (
+        <p className="mt-2 px-4 text-xs leading-5 text-record md:px-8 lg:px-14">{media.micNote}</p>
+      )}
+      <details className="px-4 text-xs text-muted md:px-8 lg:px-14">
         <summary className="cursor-pointer">청크·VAD 조정</summary>
         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
           <label className="flex items-center gap-2">
@@ -431,11 +517,11 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
       </details>
 
       {sourceKind === 'dual' ? (
-        <p className="mt-3 text-xs text-muted">마이크와 시스템 음성을 각각 인식해 나와 상대로 표시합니다. 한 스트림으로 섞지 않습니다.</p>
+        <p className="mt-3 px-4 text-xs text-muted md:px-8 lg:px-14">마이크와 시스템 음성을 각각 인식해 나와 상대로 표시합니다. 한 스트림으로 섞지 않습니다.</p>
       ) : diarize ? (
-        <p className="mt-3 text-xs text-muted">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
+        <p className="mt-3 px-4 text-xs text-muted md:px-8 lg:px-14">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
       ) : null}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-y border-line px-8 py-2.5 md:px-14">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-y border-line px-4 py-2.5 md:px-8 lg:px-14">
         <div className="flex items-center gap-1" role="group" aria-label="글자 크기">
           <span className="mr-2 text-xs text-muted">글자 크기</span>
           {FONT_SIZES.map((item) => (
@@ -495,7 +581,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
       </section>
 
       {(latencyTools || exportNote) && (
-        <div className="flex items-center gap-3 px-8 py-1 md:px-14">
+        <div className="flex items-center gap-3 px-4 py-1 md:px-8 lg:px-14">
           {latencyTools && (
             <button type="button" className="text-xs text-muted" onClick={() => setShowLatency((current) => !current)}>지연 계측</button>
           )}
@@ -503,7 +589,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         </div>
       )}
 
-      <footer className="border-t border-line bg-paper px-6 py-4">
+      <footer className="shrink-0 border-t border-line bg-paper px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col items-center gap-2">
           <p className="text-[1.05rem] tracking-[0.04em] text-ink tabular-nums">{formatTimer(elapsedMs)}</p>
           <div className={`meter mx-auto ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
@@ -513,8 +599,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
             type="button"
             onClick={onPrimary}
             disabled={session.phase === 'starting' || session.phase === 'stopping' || email === undefined || (Boolean(email) && !live && !keysReady)}
-            className="grid size-[4.5rem] place-items-center rounded-full border-0 bg-[#ff3b30] text-white disabled:opacity-50"
-            style={session.phase === 'live' ? { boxShadow: '0 0 0 10px color-mix(in srgb, #ff3b30 22%, transparent)' } : undefined}
+            className={`record-button touch-manipulation ${session.phase === 'live' ? 'is-recording' : ''}`}
             aria-label={recordLabel}
             aria-pressed={session.phase === 'live'}
           >

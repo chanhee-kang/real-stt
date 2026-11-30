@@ -39,7 +39,7 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
   };
 
   return (
-    <section className="flex min-h-0 flex-col gap-3 border-b border-line py-4 pr-0 lg:border-r lg:border-b-0 lg:py-6 lg:pr-6">
+    <section className="flex min-h-0 flex-col gap-3 border-b border-line px-4 py-4 md:px-8 lg:border-r lg:border-b-0 lg:py-6 lg:pr-6 lg:pl-14">
       <div className="flex items-end justify-between gap-3">
         <label className="field">
           로컬 파일
