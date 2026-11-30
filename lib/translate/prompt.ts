@@ -14,8 +14,14 @@ const SYSTEM_PROMPT = `당신은 금융·투자 분야 동시통역사다. 음�
 
 export function renderSystemPrompt(targetLang: string, style: 'da' | 'yo'): string {
   const target = languageName(targetLang);
-  const ending = style === 'yo' ? '~요' : '~다';
-  return `${SYSTEM_PROMPT.replaceAll('{target}', target)}\n문체 설정: 간결한 자막체, 종결은 ${ending}.`;
+  if (targetLang !== 'en') {
+    const ending = style === 'yo' ? '~요' : '~다';
+    return `${SYSTEM_PROMPT.replaceAll('{target}', target)}\n문체 설정: 간결한 자막체, 종결은 ${ending}.`;
+  }
+  const prompt = SYSTEM_PROMPT
+    .replace('문체는 간결한 자막체(~다/~요 중 설정값)로 한다.', '문체는 간결한 영어 자막으로 한다.')
+    .replaceAll('{target}', target);
+  return `${prompt}\n문체 설정: 간결한 영어 자막. 한국어 종결어미를 붙이지 않는다.`;
 }
 
 export function renderGlossary(items: { src: string; tgt: string }[]): string {

@@ -8,6 +8,8 @@ const SOURCES: readonly SourceKind[] = ['mic', 'tab', 'system', 'dual', 'file'];
 const MODES: readonly DisplayMode[] = ['both', 'translation', 'source'];
 const FONT_SIZES = [14, 16, 18, 20];
 
+export type CaptionDirection = 'to-ko' | 'ko-en';
+
 export type DeskPreferences = {
   sourceKind: SourceKind;
   sourceLang: string;
@@ -15,6 +17,9 @@ export type DeskPreferences = {
   displayMode: DisplayMode;
   fontSize: number;
   diarize: boolean;
+  captionDirection: CaptionDirection;
+  restoreSourceLang: string;
+  restoreTargetLang: string;
 };
 
 const DEFAULTS: DeskPreferences = {
@@ -24,19 +29,35 @@ const DEFAULTS: DeskPreferences = {
   displayMode: 'both',
   fontSize: 16,
   diarize: true,
+  captionDirection: 'to-ko',
+  restoreSourceLang: 'auto',
+  restoreTargetLang: 'ko',
 };
+
+function isCaptionDirection(value: unknown): value is CaptionDirection {
+  return value === 'to-ko' || value === 'ko-en';
+}
+
+function languageCode(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 16 ? value : fallback;
+}
 
 function parsePreferences(raw: string): DeskPreferences {
   if (!raw) return DEFAULTS;
   try {
     const parsed = JSON.parse(raw) as Partial<DeskPreferences>;
+    const captionDirection = isCaptionDirection(parsed.captionDirection) ? parsed.captionDirection : DEFAULTS.captionDirection;
+    const englishCaptions = captionDirection === 'ko-en';
     return {
       sourceKind: SOURCES.includes(parsed.sourceKind as SourceKind) ? parsed.sourceKind as SourceKind : DEFAULTS.sourceKind,
-      sourceLang: typeof parsed.sourceLang === 'string' && parsed.sourceLang.length <= 16 ? parsed.sourceLang : DEFAULTS.sourceLang,
-      targetLang: typeof parsed.targetLang === 'string' && parsed.targetLang.length <= 16 ? parsed.targetLang : DEFAULTS.targetLang,
+      sourceLang: englishCaptions ? 'ko' : languageCode(parsed.sourceLang, DEFAULTS.sourceLang),
+      targetLang: englishCaptions ? 'en' : languageCode(parsed.targetLang, DEFAULTS.targetLang),
       displayMode: MODES.includes(parsed.displayMode as DisplayMode) ? parsed.displayMode as DisplayMode : DEFAULTS.displayMode,
       fontSize: typeof parsed.fontSize === 'number' && FONT_SIZES.includes(parsed.fontSize) ? parsed.fontSize : DEFAULTS.fontSize,
       diarize: typeof parsed.diarize === 'boolean' ? parsed.diarize : DEFAULTS.diarize,
+      captionDirection,
+      restoreSourceLang: languageCode(parsed.restoreSourceLang, DEFAULTS.restoreSourceLang),
+      restoreTargetLang: languageCode(parsed.restoreTargetLang, DEFAULTS.restoreTargetLang),
     };
   } catch {
     return DEFAULTS;
