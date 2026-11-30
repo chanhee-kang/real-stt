@@ -8,8 +8,8 @@ const globalState = globalThis as typeof globalThis & {
   liveTranslatorSchema?: Promise<void>;
 };
 
-const POSTGRES_DIRECT_PORT = '5432';
-const SUPABASE_TRANSACTION_PORT = '6543';
+const SEARCH_PATH = 'public';
+const SSL_QUERY_KEYS = new Set(['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert', 'uselibpqcompat']);
 
 function requireDatabaseUrl(): string {
   const connectionString = process.env.DATABASE_URL?.trim();
@@ -23,41 +23,97 @@ function isServerlessRuntime(env: NodeJS.ProcessEnv): boolean {
   return env.VERCEL === '1';
 }
 
-function isSupabaseDatabaseHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return host.endsWith('.supabase.co') || host === 'pooler.supabase.com' || host.endsWith('.pooler.supabase.com');
+function authorityTail(connectionString: string): string | null {
+  const at = connectionString.lastIndexOf('@');
+  if (at === -1) return null;
+  return connectionString.slice(at + 1);
 }
 
-function preferSupabaseTransactionPooler(connectionString: string, serverless: boolean): string {
-  let url: URL;
+function isSupabasePoolerTail(tail: string): boolean {
+  return /(?:^|\.)pooler\.supabase\.com(?::\d+)?(?=\/|\?|#|$)/i.test(tail);
+}
+
+function isSupabaseDirectTail(tail: string): boolean {
+  return /(?:^|\.)supabase\.co(?::\d+)?(?=\/|\?|#|$)/i.test(tail);
+}
+
+function supabaseKind(connectionString: string): 'pooler' | 'direct' | null {
+  const tail = authorityTail(connectionString);
+  if (!tail) return null;
+  if (isSupabasePoolerTail(tail)) return 'pooler';
+  if (isSupabaseDirectTail(tail)) return 'direct';
+  return null;
+}
+
+function projectRefFromApiUrl(value: string | undefined): string | null {
+  if (!value) return null;
   try {
-    url = new URL(connectionString);
+    const host = new URL(value).hostname.toLowerCase();
+    const match = /^([a-z0-9]{8,})\.supabase\.co$/.exec(host);
+    return match?.[1] ?? null;
   } catch {
-    return connectionString;
+    return null;
   }
-  if (!isSupabaseDatabaseHost(url.hostname)) return connectionString;
-  const port = url.searchParams.get('port') || url.port || POSTGRES_DIRECT_PORT;
-  if (serverless && port === POSTGRES_DIRECT_PORT) {
-    url.port = SUPABASE_TRANSACTION_PORT;
-    if (url.searchParams.has('port')) url.searchParams.set('port', SUPABASE_TRANSACTION_PORT);
+}
+
+function projectRefFromEnv(env: NodeJS.ProcessEnv): string | null {
+  return projectRefFromApiUrl(env.SUPABASE_URL) ?? projectRefFromApiUrl(env.NEXT_PUBLIC_SUPABASE_URL);
+}
+
+function rewritePoolerPort(connectionString: string): string {
+  const tail = authorityTail(connectionString);
+  if (!tail || !isSupabasePoolerTail(tail)) return connectionString;
+  const at = connectionString.lastIndexOf('@');
+  if (/:6543(?=\/|\?|#|$)/.test(tail)) return connectionString;
+  if (/:5432(?=\/|\?|#|$)/.test(tail)) {
+    return connectionString.slice(0, at + 1) + tail.replace(/:5432(?=\/|\?|#|$)/, ':6543');
   }
-  for (const name of ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert', 'uselibpqcompat']) {
-    url.searchParams.delete(name);
+  if (/([?&]port=)5432\b/i.test(tail)) {
+    return connectionString.slice(0, at + 1) + tail.replace(/([?&]port=)5432\b/i, '$16543');
   }
-  return url.toString();
+  if (!/:\d+(?=\/|\?|#|$)/.test(tail)) {
+    return connectionString.slice(0, at + 1) + tail.replace(/((?:^|\.)pooler\.supabase\.com)(?=\/|\?|#|$)/i, '$1:6543');
+  }
+  return connectionString;
+}
+
+function qualifyPoolerUser(connectionString: string, ref: string): string {
+  if (!/^[a-z0-9]+$/.test(ref)) return connectionString;
+  const tail = authorityTail(connectionString);
+  if (!tail || !isSupabasePoolerTail(tail)) return connectionString;
+  const at = connectionString.lastIndexOf('@');
+  const head = connectionString.slice(0, at);
+  const qualified = head.replace(/^(postgres(?:ql)?:\/\/)postgres(?=:|$)/i, `$1postgres.${ref}`);
+  if (qualified === head) return connectionString;
+  return qualified + connectionString.slice(at);
+}
+
+function stripSslQuery(connectionString: string): string {
+  const queryAt = connectionString.indexOf('?');
+  if (queryAt === -1) return connectionString;
+  const hashAt = connectionString.indexOf('#', queryAt);
+  const query = connectionString.slice(queryAt + 1, hashAt === -1 ? undefined : hashAt);
+  const suffix = hashAt === -1 ? '' : connectionString.slice(hashAt);
+  const parts = query.split('&').filter((part) => part.length > 0);
+  const kept = parts.filter((part) => !SSL_QUERY_KEYS.has((part.split('=')[0] ?? '').toLowerCase()));
+  if (kept.length === parts.length) return connectionString;
+  const base = connectionString.slice(0, queryAt);
+  return kept.length === 0 ? base + suffix : `${base}?${kept.join('&')}${suffix}`;
 }
 
 export function resolvePoolConfig(connectionString: string, env: NodeJS.ProcessEnv = process.env): PoolConfig {
-  let supabase = false;
-  try {
-    supabase = isSupabaseDatabaseHost(new URL(connectionString).hostname);
-  } catch {
-    supabase = false;
-  }
-  if (!supabase) return { connectionString, max: 10 };
+  const kind = supabaseKind(connectionString);
+  if (!kind) return { connectionString, max: 10 };
   const serverless = isServerlessRuntime(env);
+  let next = connectionString;
+  if (serverless && kind === 'pooler') next = rewritePoolerPort(next);
+  if (kind === 'pooler') {
+    const ref = projectRefFromEnv(env);
+    if (ref) next = qualifyPoolerUser(next, ref);
+  }
+  next = stripSslQuery(next);
   return {
-    connectionString: preferSupabaseTransactionPooler(connectionString, serverless),
+    connectionString: next,
     max: serverless ? 1 : 10,
     ssl: { rejectUnauthorized: false },
   };
@@ -85,11 +141,16 @@ export async function ensureSchema(): Promise<void> {
   await globalState.liveTranslatorSchema;
 }
 
+async function beginWork(client: PoolClient): Promise<void> {
+  await client.query('BEGIN');
+  await client.query("SELECT set_config('search_path', $1, true)", [SEARCH_PATH]);
+}
+
 async function applySchema(): Promise<void> {
   const statements = splitSqlStatements(readSchemaSql());
   const client = await getPool().connect();
   try {
-    await client.query('BEGIN');
+    await beginWork(client);
     await client.query('SELECT pg_advisory_xact_lock(872341001::bigint)');
     for (const statement of statements) {
       await client.query(statement);
@@ -181,15 +242,25 @@ function pushStatement(statements: string[], raw: string): void {
 
 export async function query<T extends QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> {
   await ensureSchema();
-  const result = await getPool().query<T>(text, params);
-  return result.rows;
+  const client = await getPool().connect();
+  try {
+    await beginWork(client);
+    const result = await client.query<T>(text, params);
+    await client.query('COMMIT');
+    return result.rows;
+  } catch (error) {
+    await rollbackQuietly(client);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function withTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
   await ensureSchema();
   const client = await getPool().connect();
   try {
-    await client.query('BEGIN');
+    await beginWork(client);
     const value = await run(client);
     await client.query('COMMIT');
     return value;
