@@ -119,6 +119,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const qualityOverrideRef = useRef<boolean | null>(null);
   const levelAlertRef = useRef(false);
   const connectionRef = useRef<ScribeConnection>('idle');
+  const connectionDetailRef = useRef<string | null>(null);
   const warnedSaveRef = useRef(false);
   const fileBindingRef = useRef<FileBinding | null>(null);
   const timersRef = useRef<number[]>([]);
@@ -602,7 +603,10 @@ export function useLiveSession(options: LiveSessionOptions) {
         onState: (state, detail) => {
           lane.connection = state;
           publishConnection();
-          if (detail) setConnectionDetail(detail);
+          if (detail) {
+            connectionDetailRef.current = detail;
+            setConnectionDetail(detail);
+          }
           if (state === 'suspended') setNotice('일시 중단. 할당량 또는 약관 문제로 재연결하지 않습니다.');
         },
         onSessionStarted: () => flushRing(lane),
@@ -921,7 +925,9 @@ export function useLiveSession(options: LiveSessionOptions) {
       return;
     }
     if (connectionRef.current === 'error' || connectionRef.current === 'needs-login') {
-      const detail = connectionRef.current === 'needs-login' ? '로그인이 필요합니다.' : '음성 인식 연결에 실패했습니다.';
+      const detail = connectionRef.current === 'needs-login'
+        ? '로그인이 필요합니다.'
+        : connectionDetailRef.current || '음성 인식 연결에 실패했습니다.';
       await stopRef.current();
       setError(detail);
       return;
