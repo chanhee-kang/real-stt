@@ -1,15 +1,27 @@
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { cookies } from 'next/headers';
 import { query } from '@/lib/server/db';
 import { errorResponse, HttpError } from '@/lib/server/http';
 
 export const SESSION_COOKIE = 'lt_session';
 const SESSION_DAYS = 14;
+const ACCESS_EMAIL = 'test';
+const ACCESS_PASSWORD = 'test123';
 
 export type AuthUser = { id: string; email: string };
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+function sameSecret(input: string, expected: string): boolean {
+  const left = createHash('sha256').update(input).digest();
+  const right = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(left, right);
+}
+
+export function accessCredentialsMatch(email: string, password: string): boolean {
+  return sameSecret(email.trim().toLowerCase(), ACCESS_EMAIL) && sameSecret(password, ACCESS_PASSWORD);
 }
 
 export async function requireUser(): Promise<AuthUser> {
