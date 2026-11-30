@@ -4,7 +4,7 @@ import { errorResponse, HttpError, json, readJson } from '@/lib/server/http';
 
 const bodySchema = z.object({
   email: z.string().trim().min(1).max(320),
-  password: z.string().max(200).optional().default(''),
+  password: z.string().max(200).default(''),
 });
 
 const emailSchema = z.string().trim().email().max(320);
@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     const body = await readJson(request, bodySchema);
     const email = body.email.trim().toLowerCase();
     if (email === 'test') {
-      if (!accessCredentialsMatch(email, body.password)) {
+      if (!accessCredentialsMatch(email, body.password ?? '')) {
         throw new HttpError(401, '이메일 또는 비밀번호가 올바르지 않습니다.', 'unauthorized');
       }
       await openAccessSession();
