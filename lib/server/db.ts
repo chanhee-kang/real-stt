@@ -1,12 +1,15 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
 import { HttpError } from '@/lib/server/http';
 
 const globalState = globalThis as typeof globalThis & {
   liveTranslatorPool?: Pool;
   liveTranslatorSchema?: Promise<void>;
 };
+
+const POSTGRES_DIRECT_PORT = '5432';
+const SUPABASE_TRANSACTION_PORT = '6543';
 
 function requireDatabaseUrl(): string {
   const connectionString = process.env.DATABASE_URL?.trim();
@@ -16,10 +19,53 @@ function requireDatabaseUrl(): string {
   return connectionString;
 }
 
+function isServerlessRuntime(env: NodeJS.ProcessEnv): boolean {
+  return env.VERCEL === '1';
+}
+
+function isSupabaseDatabaseHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host.endsWith('.supabase.co') || host === 'pooler.supabase.com' || host.endsWith('.pooler.supabase.com');
+}
+
+function preferSupabaseTransactionPooler(connectionString: string, serverless: boolean): string {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return connectionString;
+  }
+  if (!isSupabaseDatabaseHost(url.hostname)) return connectionString;
+  const port = url.searchParams.get('port') || url.port || POSTGRES_DIRECT_PORT;
+  if (serverless && port === POSTGRES_DIRECT_PORT) {
+    url.port = SUPABASE_TRANSACTION_PORT;
+    if (url.searchParams.has('port')) url.searchParams.set('port', SUPABASE_TRANSACTION_PORT);
+  }
+  for (const name of ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert', 'uselibpqcompat']) {
+    url.searchParams.delete(name);
+  }
+  return url.toString();
+}
+
+export function resolvePoolConfig(connectionString: string, env: NodeJS.ProcessEnv = process.env): PoolConfig {
+  let supabase = false;
+  try {
+    supabase = isSupabaseDatabaseHost(new URL(connectionString).hostname);
+  } catch {
+    supabase = false;
+  }
+  if (!supabase) return { connectionString, max: 10 };
+  const serverless = isServerlessRuntime(env);
+  return {
+    connectionString: preferSupabaseTransactionPooler(connectionString, serverless),
+    max: serverless ? 1 : 10,
+    ssl: { rejectUnauthorized: false },
+  };
+}
+
 export function getPool(): Pool {
-  const connectionString = requireDatabaseUrl();
   if (!globalState.liveTranslatorPool) {
-    globalState.liveTranslatorPool = new Pool({ connectionString, max: 10 });
+    globalState.liveTranslatorPool = new Pool(resolvePoolConfig(requireDatabaseUrl()));
   }
   return globalState.liveTranslatorPool;
 }
