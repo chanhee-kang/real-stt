@@ -46,19 +46,19 @@ export function SiteHeader() {
   };
 
   return (
-    <header className="bg-paper shadow-[0_1px_2px_rgb(0_0_0/14%),0_1px_3px_rgb(0_0_0/8%)]">
-      <div className="mx-auto flex min-h-12 w-full max-w-[1120px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-2 md:px-8">
-        <Link href="/" className="text-[0.8125rem] font-medium tracking-tight">실시간 번역</Link>
-        <nav className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[0.8125rem]">
-          <Link href="/" className={mark('/')}>번역</Link>
-          <Link href="/glossary" className={mark('/glossary')}>용어집</Link>
+    <header className="bg-paper pt-[env(safe-area-inset-top)] shadow-[0_1px_2px_rgb(0_0_0/14%),0_1px_3px_rgb(0_0_0/8%)]">
+      <div className="mx-auto flex min-h-12 w-full max-w-[1120px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-1.5 md:px-8 md:py-2">
+        <Link href="/" className="inline-flex min-h-11 items-center text-[0.875rem] font-medium tracking-tight">실시간 번역</Link>
+        <nav className="flex flex-wrap items-center justify-end gap-x-1 gap-y-1 text-[0.8125rem]">
+          <Link href="/" className={`inline-flex min-h-11 items-center px-2.5 ${mark('/')}`}>번역</Link>
+          <Link href="/glossary" className={`inline-flex min-h-11 items-center px-2.5 ${mark('/glossary')}`}>용어집</Link>
           {email ? (
             <>
               <span className="hidden max-w-[14rem] truncate text-xs text-muted lg:inline">{email}</span>
-              <button type="button" onClick={() => void logout()} className="text-muted hover:text-ink">로그아웃</button>
+              <button type="button" onClick={() => void logout()} className="inline-flex min-h-11 items-center px-2.5 text-muted hover:text-ink">로그아웃</button>
             </>
           ) : (
-            <Link href="/login" className={mark('/login')}>로그인</Link>
+            <Link href="/login" className={`inline-flex min-h-11 items-center px-2.5 ${mark('/login')}`}>로그인</Link>
           )}
         </nav>
       </div>

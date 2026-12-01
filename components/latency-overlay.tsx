@@ -9,13 +9,13 @@ function seconds(value: number | null): string {
 
 export function LatencyOverlay({ samples, onClose }: { samples: LatencySample[]; onClose: () => void }) {
   return (
-    <aside className="fixed right-5 bottom-5 z-20 w-[min(22rem,calc(100vw-2.5rem))] border border-line bg-paper p-4">
+    <aside className="fixed right-[max(0.75rem,env(safe-area-inset-right))] bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+5.5rem))] z-20 w-[min(22rem,calc(100vw-1.5rem-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[min(70dvh,28rem)] overflow-auto border border-line bg-paper p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-medium">지연 계측</p>
           <p className="mt-1 text-[11px] leading-4 text-muted">p50 / p95 · POST /api/metrics로 보낸 표본 {samples.length}개</p>
         </div>
-        <button type="button" onClick={onClose} className="text-xs text-muted">닫기</button>
+        <button type="button" onClick={onClose} className="inline-flex min-h-10 items-center px-2 text-xs text-muted">닫기</button>
       </div>
       <table className="mt-3 w-full text-left text-xs">
         <thead className="text-muted">

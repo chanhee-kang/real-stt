@@ -18,9 +18,9 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
   });
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40 p-4 sm:items-center" role="presentation">
-      <div role="dialog" aria-modal="true" aria-labelledby="share-guide-title" className="w-full max-w-lg border border-line bg-paper p-5">
-        <h2 id="share-guide-title" className="font-text text-2xl font-normal">
+    <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-4" role="presentation">
+      <div role="dialog" aria-modal="true" aria-labelledby="share-guide-title" className="max-h-[min(88dvh,40rem)] w-full max-w-lg overflow-y-auto border border-line bg-paper p-5">
+        <h2 id="share-guide-title" className="font-text text-xl font-normal md:text-2xl">
           {kind === 'tab' && '탭 오디오가 필요합니다'}
           {kind === 'system' && '시스템 오디오가 필요합니다'}
           {kind === 'browser' && '이 브라우저는 1차에서 지원하지 않습니다'}
@@ -32,7 +32,7 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
             Safari와 Firefox는 탭·시스템 오디오 캡처를 지원하지 않습니다. Chrome 또는 Edge 데스크톱에서 열어 주세요.
           </p>
         )}
-        <button type="button" onClick={onClose} className="solid mt-6">
+        <button type="button" onClick={onClose} className="solid mt-6 min-h-11 w-full touch-manipulation sm:w-auto">
           닫기
         </button>
       </div>

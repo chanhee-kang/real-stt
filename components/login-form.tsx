@@ -33,10 +33,10 @@ export function LoginForm() {
   };
 
   return (
-    <main className="mx-auto flex w-full max-w-[1120px] flex-col px-5 py-16 md:px-8">
-      <div className="max-w-md">
+    <main className="mx-auto flex w-full max-w-[1120px] flex-col px-5 pt-10 pb-[max(2.5rem,env(safe-area-inset-bottom))] md:px-8 md:py-16">
+      <div className="w-full max-w-md">
       <p className="text-xs text-muted">실시간 번역</p>
-      <h1 className="mt-2 text-[2rem] font-medium leading-tight">로그인</h1>
+      <h1 className="mt-2 text-[1.75rem] font-medium leading-tight md:text-[2rem]">로그인</h1>
       <p className="mt-4 text-sm leading-6 text-muted">
         이메일로 이 브라우저의 세션을 엽니다. 접속 계정은 비밀번호가 필요하며, 세션은 이 기기에만 남습니다.
       </p>
@@ -54,7 +54,7 @@ export function LoginForm() {
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            className="underline-control w-full"
+            className="underline-control w-full min-h-11 text-base"
           />
         </label>
         <label className="field">
@@ -64,11 +64,11 @@ export function LoginForm() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"
-            className="underline-control w-full"
+            className="underline-control w-full min-h-11 text-base"
           />
         </label>
         {error && <p className="note is-error">{error}</p>}
-        <button type="submit" disabled={pending} className="solid w-fit">
+        <button type="submit" disabled={pending} className="solid min-h-11 w-full touch-manipulation sm:w-fit">
           {pending ? '확인 중…' : '세션 시작'}
         </button>
       </form>

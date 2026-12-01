@@ -70,17 +70,17 @@ export function GlossaryEditor() {
 
   if (unauthorized) {
     return (
-      <main className="mx-auto w-full max-w-[1120px] px-5 py-10 md:px-8">
-        <h1 className="text-[2rem] font-medium leading-tight">용어집</h1>
+      <main className="mx-auto w-full max-w-[1120px] px-4 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] md:px-8 md:py-10">
+        <h1 className="text-[1.75rem] font-medium leading-tight md:text-[2rem]">용어집</h1>
         <p className="mt-4 max-w-xl text-sm leading-6 text-muted">로그인한 뒤에 금융 용어를 보고 고칠 수 있습니다.</p>
-        <a href="/login?next=/glossary" className="solid mt-6 inline-flex items-center">로그인</a>
+        <a href="/login?next=/glossary" className="solid mt-6 inline-flex min-h-11 items-center touch-manipulation">로그인</a>
       </main>
     );
   }
 
   return (
-    <main className="mx-auto w-full max-w-[1120px] px-5 py-8 md:px-8">
-      <h1 className="text-[2rem] font-medium leading-tight">용어집</h1>
+    <main className="mx-auto w-full max-w-[1120px] px-4 pt-8 pb-[max(2rem,env(safe-area-inset-bottom))] md:px-8 md:py-8">
+      <h1 className="text-[1.75rem] font-medium leading-tight md:text-[2rem]">용어집</h1>
       <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">
         여기서 고친 용어는 다음 연결의 인식 단어와 번역에 함께 쓰입니다. 키텀은 다음 연결부터 반영됩니다.
       </p>

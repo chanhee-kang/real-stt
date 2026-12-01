@@ -172,10 +172,10 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
 
   return (
     <>
-      <button type="button" className="text-toggle" aria-pressed={open} onClick={onToggle}>
+      <button type="button" className="desk-link" aria-pressed={open} onClick={onToggle}>
         {open ? '자막 창 닫기' : '자막 창'}
       </button>
-      <label className="caption-opacity">
+      <label className="caption-opacity desk-bar-opacity">
         투명도
         <input
           type="range"

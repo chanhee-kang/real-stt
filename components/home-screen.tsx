@@ -121,6 +121,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const [elevenlabsConfigured, setElevenlabsConfigured] = useState(initialElevenlabs);
   const [anthropicConfigured, setAnthropicConfigured] = useState(initialAnthropic);
   const [elapsedExtra, setElapsedExtra] = useState(0);
+  const [controlsOpen, setControlsOpen] = useState(true);
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const settingsRef = useRef<LiveSettings>({
@@ -212,6 +213,14 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
     void listAudioInputs().then(setDevices).catch(() => undefined);
     window.addEventListener('auth-changed', onAuth);
     return () => window.removeEventListener('auth-changed', onAuth);
+  }, []);
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 767px)');
+    const sync = () => setControlsOpen(!query.matches);
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
   }, []);
 
   const live = session.phase === 'live' || session.phase === 'starting';
@@ -317,34 +326,36 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   return (
     <div className="desk flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
       <header className="desk-bar">
-        <div className="min-w-0">
+        <div className="desk-bar-brand min-w-0">
           <h1 className="desk-title">실시간 번역</h1>
+          <span className={`status-chip is-${activity === 'idle' ? (session.connection === 'error' || session.connection === 'suspended' || session.connection === 'needs-login' ? 'error' : 'idle') : activity}`} role="status">
+            {chipLabel}
+          </span>
         </div>
-        <span className={`status-chip is-${activity === 'idle' ? (session.connection === 'error' || session.connection === 'suspended' || session.connection === 'needs-login' ? 'error' : 'idle') : activity}`} role="status">
-          {chipLabel}
-        </span>
-        <CaptionPopout
-          segments={segments}
-          mode={displayMode}
-          fontSize={fontSize}
-          theme={theme}
-          onRetry={session.retrySegment}
-        />
-        <button
-          type="button"
-          className="desk-link"
-          aria-pressed={theme === 'dark'}
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-        >
-          {theme === 'dark' ? '라이트' : '다크'}
-        </button>
-        <a href="/glossary" className="desk-link">용어집</a>
-        {email ? (
-          <button type="button" className="desk-link" onClick={logout}>로그아웃</button>
-        ) : (
-          <a href="/login" className="desk-link">로그인</a>
-        )}
-        {exportMenu()}
+        <div className="desk-bar-actions">
+          <CaptionPopout
+            segments={segments}
+            mode={displayMode}
+            fontSize={fontSize}
+            theme={theme}
+            onRetry={session.retrySegment}
+          />
+          <button
+            type="button"
+            className="desk-link"
+            aria-pressed={theme === 'dark'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          >
+            {theme === 'dark' ? '라이트' : '다크'}
+          </button>
+          <a href="/glossary" className="desk-link">용어집</a>
+          {email ? (
+            <button type="button" className="desk-link" onClick={logout}>로그아웃</button>
+          ) : (
+            <a href="/login" className="desk-link">로그인</a>
+          )}
+          {exportMenu()}
+        </div>
       </header>
       {showBanner && (
         <div className={`status-banner is-${activity}`} role="status">
@@ -384,127 +395,138 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
         {session.notice && <p role="status" className="note">{session.notice}</p>}
       </div>
 
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-4 md:px-8 lg:px-14">
-        <div className="flex min-w-0 flex-1 flex-wrap items-end gap-x-4 gap-y-3">
-          <label className="field">
-            입력
-            <select className="underline-control min-w-0 md:min-w-[11.5rem]" value={sourceKind} disabled={live} onChange={(event) => setSourceKind(event.target.value as SourceKind)}>
-              {SOURCE_OPTIONS.map((option) => {
-                const allowed = sourceAllowed(option.id, media);
-                return <option key={option.id} value={option.id} disabled={!allowed}>{option.label}{allowed ? '' : ' (불가)'}</option>;
-              })}
-            </select>
-          </label>
-          {(sourceKind === 'mic' || sourceKind === 'dual') && (
-            <label className="field min-w-0 md:min-w-40">
-              마이크
-              <span className="flex items-end gap-3">
-                <select className="underline-control" value={deviceId} disabled={live} onChange={(event) => setDeviceId(event.target.value)}>
-                  <option value="">기본 장치</option>
-                  {devices.map((device) => (
-                    <option key={device.deviceId} value={device.deviceId}>{device.label || '마이크'}</option>
-                  ))}
+      <details
+        className="desk-controls"
+        open={controlsOpen}
+        onToggle={(event) => setControlsOpen(event.currentTarget.open)}
+      >
+        <summary className="desk-controls-summary">
+          <span>입력·언어 설정</span>
+          <span className="desk-controls-hint">{SOURCE_OPTIONS.find((option) => option.id === sourceKind)?.label} · {targetLang}</span>
+        </summary>
+        <div className="desk-controls-body">
+          <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-end gap-x-4 gap-y-3">
+              <label className="field">
+                입력
+                <select className="underline-control min-w-0 md:min-w-[11.5rem]" value={sourceKind} disabled={live} onChange={(event) => setSourceKind(event.target.value as SourceKind)}>
+                  {SOURCE_OPTIONS.map((option) => {
+                    const allowed = sourceAllowed(option.id, media);
+                    return <option key={option.id} value={option.id} disabled={!allowed}>{option.label}{allowed ? '' : ' (불가)'}</option>;
+                  })}
                 </select>
-                <button type="button" className="quiet-action" onClick={() => void refreshDevices()} disabled={live}>장치</button>
-              </span>
-              {deviceNote && <span className="text-xs text-record">{deviceNote}</span>}
-            </label>
-          )}
-          <label className="field">
-            원문 언어
-            <select className="underline-control" value={sourceLang} disabled={live || englishCaptions} onChange={(event) => setSourceLang(event.target.value)}>
-              {SOURCE_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            번역 언어
-            <select className="underline-control" value={targetLang} disabled={englishCaptions} onChange={(event) => setTargetLang(event.target.value)}>
-              {TARGET_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            문체
-            <select className="underline-control" value={style} onChange={(event) => setStyle(event.target.value as CaptionStyle)}>
-              <option value="da">합니다체 (~다)</option>
-              <option value="yo">해요체 (~요)</option>
-            </select>
-          </label>
-          <label className="field">
-            인식 모델
-            <select
-              className="underline-control"
-              value={sttModel}
-              disabled={live}
-              onChange={(event) => setPreferences({ sttModel: event.target.value as SttModelId })}
-            >
-              {STT_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-            </select>
-          </label>
-          <div className="flex items-end gap-3">
-            <button
-              type="button"
-              aria-pressed={englishCaptions}
-              disabled={live}
-              onClick={toggleEnglishCaptions}
-              className={`text-toggle ${englishCaptions ? 'is-on' : ''}`}
-            >
-              영어 자막
-            </button>
-            <button
-              type="button"
-              aria-pressed={diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live'}
-              disabled={live || sourceKind === 'dual' || sttModel !== 'scribe_v3_live'}
-              onClick={() => setPreferences({ diarize: !diarize })}
-              className={`text-toggle ${diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live' ? 'is-on' : ''}`}
-            >
-              화자 분리
-            </button>
-            <button
-              type="button"
-              aria-pressed={quality}
-              onClick={() => setQuality((current) => !current)}
-              className={`text-toggle ${quality ? 'is-on' : ''}`}
-            >
-              품질 우선
-            </button>
+              </label>
+              {(sourceKind === 'mic' || sourceKind === 'dual') && (
+                <label className="field min-w-0 md:min-w-40">
+                  마이크
+                  <span className="flex items-end gap-3">
+                    <select className="underline-control" value={deviceId} disabled={live} onChange={(event) => setDeviceId(event.target.value)}>
+                      <option value="">기본 장치</option>
+                      {devices.map((device) => (
+                        <option key={device.deviceId} value={device.deviceId}>{device.label || '마이크'}</option>
+                      ))}
+                    </select>
+                    <button type="button" className="quiet-action" onClick={() => void refreshDevices()} disabled={live}>장치</button>
+                  </span>
+                  {deviceNote && <span className="text-xs text-record">{deviceNote}</span>}
+                </label>
+              )}
+              <label className="field">
+                원문 언어
+                <select className="underline-control" value={sourceLang} disabled={live || englishCaptions} onChange={(event) => setSourceLang(event.target.value)}>
+                  {SOURCE_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
+                </select>
+              </label>
+              <label className="field">
+                번역 언어
+                <select className="underline-control" value={targetLang} disabled={englishCaptions} onChange={(event) => setTargetLang(event.target.value)}>
+                  {TARGET_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
+                </select>
+              </label>
+              <label className="field">
+                문체
+                <select className="underline-control" value={style} onChange={(event) => setStyle(event.target.value as CaptionStyle)}>
+                  <option value="da">합니다체 (~다)</option>
+                  <option value="yo">해요체 (~요)</option>
+                </select>
+              </label>
+              <label className="field">
+                인식 모델
+                <select
+                  className="underline-control"
+                  value={sttModel}
+                  disabled={live}
+                  onChange={(event) => setPreferences({ sttModel: event.target.value as SttModelId })}
+                >
+                  {STT_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                </select>
+              </label>
+              <div className="desk-toggle-row flex flex-wrap items-end gap-2">
+                <button
+                  type="button"
+                  aria-pressed={englishCaptions}
+                  disabled={live}
+                  onClick={toggleEnglishCaptions}
+                  className={`text-toggle ${englishCaptions ? 'is-on' : ''}`}
+                >
+                  영어 자막
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live'}
+                  disabled={live || sourceKind === 'dual' || sttModel !== 'scribe_v3_live'}
+                  onClick={() => setPreferences({ diarize: !diarize })}
+                  className={`text-toggle ${diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live' ? 'is-on' : ''}`}
+                >
+                  화자 분리
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={quality}
+                  onClick={() => setQuality((current) => !current)}
+                  className={`text-toggle ${quality ? 'is-on' : ''}`}
+                >
+                  품질 우선
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
-      {englishCaptions && (
-        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">한국어를 말하면 영어 자막이 나옵니다. 원문 언어는 한국어로 고정됩니다.</p>
-      )}
-      {sttModel === 'scribe_v2_realtime' && (
-        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
-      )}
-      {media?.displayNote && (
-        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">{media.displayNote}</p>
-      )}
-      {media && sourceKind === 'file' && media.fileNote && (
-        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">{media.fileNote}</p>
-      )}
-      {media && !media.secureMic && (
-        <p className="mt-2 px-4 text-xs leading-5 text-record md:px-8 lg:px-14">{media.micNote}</p>
-      )}
-      <details className="px-4 text-xs text-muted md:px-8 lg:px-14">
-        <summary className="cursor-pointer">청크·VAD 조정</summary>
-        <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
-          <label className="flex items-center gap-2">
-            청크 {chunkMs}ms
-            <input type="range" min={MIN_CHUNK_MS} max={MAX_CHUNK_MS} step={10} value={chunkMs} disabled={live} onChange={(event) => setChunkMs(Number(event.target.value))} />
-          </label>
-          <label className="flex items-center gap-2">
-            침묵 {vadSeconds.toFixed(1)}초
-            <input type="range" min={0.5} max={1.5} step={0.1} value={vadSeconds} disabled={live} onChange={(event) => setVadSeconds(Number(event.target.value))} />
-          </label>
+          {englishCaptions && (
+            <p className="mt-2 text-xs leading-5 text-muted">한국어를 말하면 영어 자막이 나옵니다. 원문 언어는 한국어로 고정됩니다.</p>
+          )}
+          {sttModel === 'scribe_v2_realtime' && (
+            <p className="mt-2 text-xs leading-5 text-muted">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
+          )}
+          {media?.displayNote && (
+            <p className="mt-2 text-xs leading-5 text-muted">{media.displayNote}</p>
+          )}
+          {media && sourceKind === 'file' && media.fileNote && (
+            <p className="mt-2 text-xs leading-5 text-muted">{media.fileNote}</p>
+          )}
+          {media && !media.secureMic && (
+            <p className="mt-2 text-xs leading-5 text-record">{media.micNote}</p>
+          )}
+          <details className="mt-2 text-xs text-muted">
+            <summary className="cursor-pointer py-2">청크·VAD 조정</summary>
+            <div className="mt-1 flex flex-wrap gap-x-6 gap-y-2 pb-1">
+              <label className="flex min-h-11 items-center gap-2">
+                청크 {chunkMs}ms
+                <input type="range" min={MIN_CHUNK_MS} max={MAX_CHUNK_MS} step={10} value={chunkMs} disabled={live} onChange={(event) => setChunkMs(Number(event.target.value))} />
+              </label>
+              <label className="flex min-h-11 items-center gap-2">
+                침묵 {vadSeconds.toFixed(1)}초
+                <input type="range" min={0.5} max={1.5} step={0.1} value={vadSeconds} disabled={live} onChange={(event) => setVadSeconds(Number(event.target.value))} />
+              </label>
+            </div>
+          </details>
+          {sourceKind === 'dual' ? (
+            <p className="mt-2 text-xs text-muted">마이크와 시스템 음성을 각각 인식해 나와 상대로 표시합니다. 한 스트림으로 섞지 않습니다.</p>
+          ) : diarize ? (
+            <p className="mt-2 text-xs text-muted">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
+          ) : null}
         </div>
       </details>
-
-      {sourceKind === 'dual' ? (
-        <p className="mt-3 px-4 text-xs text-muted md:px-8 lg:px-14">마이크와 시스템 음성을 각각 인식해 나와 상대로 표시합니다. 한 스트림으로 섞지 않습니다.</p>
-      ) : diarize ? (
-        <p className="mt-3 px-4 text-xs text-muted md:px-8 lg:px-14">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
-      ) : null}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-y border-line px-4 py-2.5 md:px-8 lg:px-14">
+      <div className="desk-view-bar">
         <div className="flex items-center gap-1" role="group" aria-label="글자 크기">
           <span className="mr-2 text-xs text-muted">글자 크기</span>
           {FONT_SIZES.map((item) => (
@@ -514,21 +536,21 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               aria-pressed={fontSize === item.size}
               aria-label={item.label}
               onClick={() => setFontSize(item.size)}
-              className={`grid h-10 min-w-10 place-items-center rounded-lg leading-none ${fontSize === item.size ? 'bg-soft text-ink' : 'text-muted'}`}
+              className={`grid h-11 min-w-11 place-items-center rounded-lg leading-none touch-manipulation ${fontSize === item.size ? 'bg-soft text-ink' : 'text-muted'}`}
               style={{ fontSize: item.size }}
             >
               가
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1 rounded-lg bg-soft p-1" role="group" aria-label="표시">
+        <div className="desk-mode-group flex items-center gap-1 rounded-lg bg-soft p-1" role="group" aria-label="표시">
           {([['both', '원문+번역'], ['translation', '번역만'], ['source', '원문만']] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
               aria-pressed={displayMode === id}
               onClick={() => setDisplayMode(id)}
-              className={`rounded-md px-2.5 py-1 text-xs ${displayMode === id ? 'bg-paper text-ink' : 'text-muted'}`}
+              className={`min-h-10 rounded-md px-3 py-2 text-xs touch-manipulation ${displayMode === id ? 'bg-paper text-ink' : 'text-muted'}`}
             >
               {label}
             </button>
@@ -572,10 +594,10 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
         </div>
       )}
 
-      <footer className="desk-footer shrink-0 bg-paper px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
-        <div className="flex flex-col items-center gap-2">
-          <p className="text-base font-medium tracking-[0.04em] text-ink tabular-nums">{formatTimer(elapsedMs)}</p>
-          <div className={`meter mx-auto ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
+      <footer className="desk-footer shrink-0">
+        <div className="desk-footer-inner">
+          <p className="desk-footer-timer tabular-nums">{formatTimer(elapsedMs)}</p>
+          <div className={`meter desk-footer-meter mx-auto ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
             <span style={{ width: `${meter}%` }} />
           </div>
           <button
@@ -588,7 +610,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
           >
             {activity === 'recording' || activity === 'stopping' ? <span className="block size-3.5 rounded-[3px] bg-white" /> : null}
           </button>
-          <p className={`max-w-md px-4 text-center text-xs ${session.error ? 'text-record' : 'text-muted'}`}>
+          <p className={`desk-footer-status ${session.error ? 'text-record' : 'text-muted'}`}>
             {activity === 'recording' ? '녹음 중' : activity === 'idle' ? recordLabel : ACTIVITY_LABEL[activity]}
             {buttonStatus ? ` · ${buttonStatus}` : ''}
           </p>
