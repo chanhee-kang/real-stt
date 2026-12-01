@@ -29,7 +29,7 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
         {kind === 'system' && <SystemGuide platform={platform} />}
         {kind === 'browser' && (
           <p className="mt-3 text-sm leading-6 text-ink/80">
-            Safari와 Firefox는 탭·시스템 오디오 캡처를 지원하지 않습니다. Chrome 또는 Edge 데스크톱에서 열어 주세요.
+            Safari와 Firefox, 모바일 Chrome에서는 탭·시스템 오디오 캡처를 지원하지 않습니다. Chrome 또는 Edge 데스크톱에서 열어 주세요. iPhone·iPad는 마이크만 사용할 수 있습니다.
           </p>
         )}
         <button type="button" onClick={onClose} className="solid mt-6 min-h-11 w-full touch-manipulation sm:w-auto">
@@ -44,7 +44,7 @@ function TabGuide() {
   return (
     <div className="mt-4">
       <ol className="list-decimal space-y-1 pl-5 text-sm leading-6 text-ink/80">
-        <li>다른 탭에서 영상을 재생합니다.</li>
+        <li>다른 탭에서 영상·회의 탭을 재생합니다.</li>
         <li>공유 창에서 Chrome 탭을 고릅니다. 번역기 탭은 목록에서 빠집니다.</li>
         <li>아래 그림처럼 탭 오디오 공유를 켭니다.</li>
       </ol>
@@ -69,10 +69,32 @@ function TabGuide() {
 function SystemGuide({ platform }: { platform: string }) {
   return (
     <div className="mt-4 space-y-3 text-sm leading-6 text-ink/80">
-      <p>전체 화면을 고르고 시스템 오디오 공유를 켭니다. 영상 트랙은 받은 뒤 바로 끄고, 소리만 전사합니다.</p>
-      {platform === 'windows' && <p>Windows Chrome/Edge에서는 전체 화면 공유로 시스템 소리를 받을 수 있습니다.</p>}
+      <p>
+        노트북 스피커·Zoom·Teams·로컬 동영상처럼 앱 재생음을 들으려면 전체 화면을 고르고 시스템 오디오 공유를 켜세요.
+        창만 고르면 스피커 소리가 안 들어옵니다. 영상 트랙은 받은 뒤 바로 끄고 소리만 전사합니다.
+      </p>
+      <div className="border border-line p-4 text-ink">
+        <p className="text-sm font-medium">공유할 항목 선택</p>
+        <div className="mt-3 flex gap-2 text-xs">
+          <span className="bg-ink px-2 py-1 text-paper">전체 화면</span>
+          <span className="border border-line px-2 py-1">창</span>
+          <span className="border border-line px-2 py-1">Chrome 탭</span>
+        </div>
+        <div className="mt-3 flex items-center gap-2 border-l-2 border-accent px-3 py-2 text-sm">
+          <span className="inline-block h-3 w-3 bg-accent" />
+          시스템 오디오 공유
+        </div>
+        <p className="mt-2 text-xs text-accent">Also share system audio / Share system audio 를 켜야 합니다.</p>
+      </div>
+      {platform === 'windows' && (
+        <p>Windows Chrome/Edge에서는 전체 화면 + 시스템 오디오로 Zoom·브라우저 재생음을 받을 수 있습니다. 내 목소리까지 따로 쓰려면 입력에서 마이크+시스템을 고르세요.</p>
+      )}
       {platform === 'macos' && (
-        <p>macOS는 최신 macOS·Chrome 조합에서만 시스템 소리를 받을 수 있습니다. 안 되면 BlackHole 같은 가상 오디오 장치를 설치하고, 입력 소스를 마이크로 바꾼 뒤 그 장치를 고르세요.</p>
+        <p>
+          macOS는 최신 macOS·Chrome/Edge에서 전체 화면 + 시스템 오디오가 되는 경우가 있습니다.
+          안 되면 설정 &gt; 개인정보 보호 및 보안 &gt; 화면 기록에서 브라우저를 허용하거나,
+          BlackHole 같은 가상 오디오 장치를 설치한 뒤 입력 소스를 마이크로 바꾸고 그 장치를 고르세요.
+        </p>
       )}
       {platform !== 'windows' && platform !== 'macos' && (
         <p>운영체제별 지원이 다릅니다. 소리가 없으면 가상 오디오 장치를 마이크로 선택하는 방법을 사용하세요.</p>

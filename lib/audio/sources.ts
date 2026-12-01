@@ -16,7 +16,7 @@ type CapturableVideo = HTMLVideoElement & {
 };
 
 export const INSECURE_MIC_MESSAGE = '마이크는 HTTPS(보안 연결)에서만 사용할 수 있습니다. 주소가 https로 시작하는지 확인하세요.';
-export const DISPLAY_AUDIO_NOTE = '이 브라우저에서는 탭·시스템 오디오를 지원하지 않습니다.';
+export const DISPLAY_AUDIO_NOTE = '탭·시스템 오디오는 Chrome 또는 Edge 데스크톱에서 사용할 수 있습니다.';
 export const FILE_CAPTURE_MESSAGE = '이 브라우저에서는 파일 소리를 캡처할 수 없습니다. 마이크 녹음은 계속 사용할 수 있습니다.';
 
 export type MediaCapabilities = {
@@ -27,6 +27,7 @@ export type MediaCapabilities = {
   displayNote: string | null;
   fileNote: string | null;
   micNote: string | null;
+  platformNote: string | null;
 };
 
 export type MediaCapabilityInput = {
@@ -45,27 +46,47 @@ export function isIosDevice(userAgent: string, platform = '', maxTouchPoints = 0
   return platform === 'MacIntel' && maxTouchPoints > 1;
 }
 
+function isMacDesktop(userAgent: string, platform: string, ios: boolean): boolean {
+  if (ios) return false;
+  return /Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(userAgent);
+}
+
 export function detectMediaCapabilities(input: MediaCapabilityInput = {}): MediaCapabilities {
   const userAgent = input.userAgent ?? '';
   const vendor = input.vendor ?? '';
-  const ios = isIosDevice(userAgent, input.platform ?? '', input.maxTouchPoints ?? 0);
+  const platform = input.platform ?? '';
+  const ios = isIosDevice(userAgent, platform, input.maxTouchPoints ?? 0);
   const android = /Android/i.test(userAgent);
-  const chromiumDesktop = /Chrome|Chromium|Edg\//.test(userAgent)
+  const chromiumDesktop = /Chrome|Chromium|Edg\/|OPR\//.test(userAgent)
     && !/CriOS|EdgiOS|FxiOS|OPiOS/.test(userAgent)
     && !ios
     && !android;
   const safari = ios || (/Safari\//.test(userAgent) && /Apple/.test(vendor) && !/Chrome|Chromium|CriOS|FxiOS|Edg\/|EdgiOS|OPR\/|OPiOS/.test(userAgent));
   const secureMic = Boolean(input.secureContext && input.hasGetUserMedia);
-  const displayAudio = Boolean(input.secureContext && input.hasGetDisplayMedia && chromiumDesktop);
+  const hasDisplay = Boolean(input.secureContext && input.hasGetDisplayMedia);
+  // Tab + system loopback audio checkboxes are Chromium-desktop features.
+  const displayAudio = hasDisplay && chromiumDesktop;
   const fileCapture = Boolean(input.hasCaptureStream) && !ios && !safari;
+  const mac = isMacDesktop(userAgent, platform, ios);
+  let displayNote: string | null = null;
+  let platformNote: string | null = null;
+  if (ios) {
+    displayNote = 'iPhone·iPad에서는 탭·시스템 오디오 공유를 지원하지 않습니다. 마이크만 사용할 수 있습니다.';
+  } else if (!displayAudio) {
+    displayNote = DISPLAY_AUDIO_NOTE;
+  }
+  if (mac && displayAudio) {
+    platformNote = 'macOS에서는 전체 화면 공유 + ‘시스템 오디오 공유’가 필요할 수 있습니다. 안 되면 설정 > 개인정보 보호에서 Chrome/Edge 화면 기록을 허용하거나, BlackHole 같은 가상 장치를 마이크로 쓰세요.';
+  }
   return {
     secureMic,
     tabAudio: displayAudio,
     systemAudio: displayAudio,
     fileCapture,
-    displayNote: displayAudio ? null : DISPLAY_AUDIO_NOTE,
+    displayNote,
     fileNote: fileCapture ? null : FILE_CAPTURE_MESSAGE,
     micNote: secureMic ? null : INSECURE_MIC_MESSAGE,
+    platformNote,
   };
 }
 
@@ -93,9 +114,10 @@ type TabCaptureConstraints = DisplayMediaStreamOptions & {
   selfBrowserSurface?: 'include' | 'exclude';
   systemAudio?: 'include' | 'exclude';
   surfaceSwitching?: 'include' | 'exclude';
+  monitorTypeSurfaces?: 'include' | 'exclude';
 };
 
-const cleanAudio = {
+const cleanAudio: MediaTrackConstraints = {
   echoCancellation: false,
   noiseSuppression: false,
   autoGainControl: false,
@@ -105,20 +127,60 @@ function stopTracks(stream: MediaStream) {
   stream.getTracks().forEach((track) => track.stop());
 }
 
-async function captureDisplay(systemAudio: 'include' | 'exclude'): Promise<MediaStream> {
+async function captureDisplay(mode: 'tab' | 'system'): Promise<MediaStream> {
   const support = readMediaCapabilities();
-  if (!support.tabAudio || !navigator.mediaDevices?.getDisplayMedia) {
-    throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', DISPLAY_AUDIO_NOTE);
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
   }
-  const constraints: TabCaptureConstraints = {
-    video: true,
-    audio: cleanAudio,
+  if (mode === 'tab' && !support.tabAudio) {
+    throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
+  }
+  if (mode === 'system' && !support.systemAudio) {
+    throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
+  }
+
+  const withSurfaceHint: TabCaptureConstraints = {
+    video: {
+      displaySurface: mode === 'system' ? 'monitor' : 'browser',
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 5, max: 15 },
+    },
+    // Boolean true is the most reliable way to show the share-audio checkbox in Chromium.
+    audio: true,
     preferCurrentTab: false,
     selfBrowserSurface: 'exclude',
-    systemAudio,
+    systemAudio: mode === 'system' ? 'include' : 'exclude',
+    surfaceSwitching: 'include',
+    monitorTypeSurfaces: mode === 'system' ? 'include' : 'exclude',
+  };
+  const plain: TabCaptureConstraints = {
+    video: true,
+    audio: true,
+    preferCurrentTab: false,
+    selfBrowserSurface: 'exclude',
+    systemAudio: mode === 'system' ? 'include' : 'exclude',
     surfaceSwitching: 'include',
   };
-  return navigator.mediaDevices.getDisplayMedia(constraints);
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia(withSurfaceHint);
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== 'OverconstrainedError') throw error;
+    stream = await navigator.mediaDevices.getDisplayMedia(plain);
+  }
+
+  // Prefer clean playback audio (no AEC/NS) when the browser allows it.
+  const audioTrack = stream.getAudioTracks()[0];
+  if (audioTrack) {
+    try {
+      await audioTrack.applyConstraints(cleanAudio);
+    } catch {
+      // Some share surfaces reject constraint updates; keep the track as shared.
+    }
+  }
+  return stream;
 }
 
 export async function listAudioInputs(): Promise<MediaDeviceInfo[]> {
@@ -180,19 +242,20 @@ export async function getSourceStream(
   if (kind === 'mic') return getMicrophoneStream(options.deviceId);
 
   if (kind === 'tab' || kind === 'system') {
-    const display = await captureDisplay(kind === 'system' ? 'include' : 'exclude');
+    const display = await captureDisplay(kind === 'system' ? 'system' : 'tab');
+    // Video is required by the picker; we only need the audio track for STT.
     display.getVideoTracks().forEach((track) => track.stop());
     if (display.getAudioTracks().length === 0) {
       stopTracks(display);
       if (kind === 'tab') {
         throw new SourceError(
           'NO_TAB_AUDIO',
-          '탭 오디오가 공유되지 않았습니다. 공유 창에서 영상 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시도하세요.',
+          '탭 오디오가 공유되지 않았습니다. 공유 창에서 Chrome 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시도하세요.',
         );
       }
       throw new SourceError(
         'NO_SYSTEM_AUDIO',
-        '시스템 오디오가 공유되지 않았습니다. 전체 화면을 고르고 ‘시스템 오디오 공유’를 켜세요.',
+        '시스템 오디오가 공유되지 않았습니다. 공유 창에서 ‘전체 화면’을 고르고 ‘시스템 오디오 공유’(또는 Also share system audio)를 켜세요. 창만 고르면 스피커 소리가 안 들어옵니다.',
       );
     }
     return display;
@@ -215,13 +278,33 @@ export async function getSourceStream(
 export function describeMediaError(error: unknown): string {
   if (error instanceof SourceError) return error.message;
   if (error instanceof DOMException) {
-    if (error.name === 'NotAllowedError') return '마이크 권한 요청이 취소되었거나 거부되었습니다. 브라우저 설정에서 마이크를 허용해 주세요.';
+    if (error.name === 'NotAllowedError') {
+      return '공유 또는 마이크 권한 요청이 취소되었거나 거부되었습니다. 공유 창에서 오디오 공유를 켠 뒤 다시 시도하세요.';
+    }
     if (error.name === 'NotFoundError') return '사용할 마이크를 찾지 못했습니다.';
-    if (error.name === 'NotReadableError') return '마이크를 열 수 없습니다. 다른 앱이 사용 중일 수 있습니다.';
-    if (error.name === 'AbortError') return '마이크 요청이 중단되었습니다.';
+    if (error.name === 'NotReadableError') return '오디오 장치를 열 수 없습니다. 다른 앱이 사용 중일 수 있습니다.';
+    if (error.name === 'AbortError') return '오디오 요청이 중단되었습니다.';
     if (error.name === 'SecurityError') return INSECURE_MIC_MESSAGE;
-    if (error.name === 'OverconstrainedError') return '이 기기에서 요청한 마이크 설정을 지원하지 않습니다. 기본 마이크로 다시 시도하세요.';
+    if (error.name === 'OverconstrainedError') return '이 기기에서 요청한 오디오 설정을 지원하지 않습니다. 다시 시도하세요.';
   }
   if (error instanceof Error && error.message) return error.message;
   return '오디오 입력을 시작하지 못했습니다.';
+}
+
+export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null): string | null {
+  if (kind === 'mic') {
+    return '마이크만 듣습니다. 노트북 스피커·유튜브·회의 앱 재생음은 ‘시스템’ 또는 ‘탭’을 선택하세요.';
+  }
+  if (kind === 'tab') {
+    return '시작 시 공유 창에서 영상 탭을 고르고 ‘탭 오디오 공유’를 켜세요. Chrome/Edge 데스크톱 권장.';
+  }
+  if (kind === 'system') {
+    if (media && !media.systemAudio) return media.displayNote;
+    return '시작 시 공유 창에서 ‘전체 화면’을 고르고 ‘시스템 오디오 공유’를 켜세요. 창만 고르면 재생음이 안 들어옵니다.';
+  }
+  if (kind === 'dual') {
+    if (media && !media.systemAudio) return media.displayNote;
+    return '마이크와 시스템 음성을 각각 연결합니다. 시스템 공유 창에서 전체 화면 + 시스템 오디오를 켜세요. 나와 상대로 따로 표시됩니다.';
+  }
+  return null;
 }

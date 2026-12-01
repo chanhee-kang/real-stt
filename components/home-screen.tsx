@@ -11,7 +11,7 @@ import { useLiveSession } from '@/components/use-live-session';
 import { useDeskPreferences } from '@/lib/client/preferences';
 import { useTheme } from '@/lib/client/theme';
 import { primeAudioContext } from '@/lib/audio/capture';
-import { describeMediaError, getMicrophoneStream, listAudioInputs, readMediaCapabilities, type MediaCapabilities } from '@/lib/audio/sources';
+import { describeMediaError, getMicrophoneStream, listAudioInputs, readMediaCapabilities, sourceHelpText, type MediaCapabilities } from '@/lib/audio/sources';
 import { downloadText } from '@/lib/export/download';
 import { toSrt } from '@/lib/export/srt';
 import { toTxt, type TxtVariant } from '@/lib/export/txt';
@@ -105,6 +105,8 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, sttModel } = preferences;
   const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
   const sourceKind = sourceAllowed(preferredSource, media) ? preferredSource : 'mic';
+  const sourceDowngraded = Boolean(media && preferredSource !== sourceKind);
+  const inputHelp = sourceHelpText(sourceKind, media);
   const [deviceId, setDeviceId] = useState('');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [quality, setQuality] = useState(false);
@@ -461,8 +463,19 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
           {sttModel === 'scribe_v2_realtime' && (
             <p className="mt-2 text-xs leading-5 text-muted">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
           )}
-          {media?.displayNote && (
+          {sourceDowngraded && (
+            <p className="mt-2 text-xs leading-5 text-record">
+              선택한 {SOURCE_OPTIONS.find((option) => option.id === preferredSource)?.label ?? preferredSource}은(는) 이 브라우저에서 쓸 수 없어 마이크로 바꿨습니다.
+            </p>
+          )}
+          {inputHelp && (
+            <p className="mt-2 text-xs leading-5 text-muted">{inputHelp}</p>
+          )}
+          {media?.displayNote && sourceKind !== 'system' && sourceKind !== 'dual' && sourceKind !== 'tab' && (
             <p className="mt-2 text-xs leading-5 text-muted">{media.displayNote}</p>
+          )}
+          {media?.platformNote && (sourceKind === 'system' || sourceKind === 'dual') && (
+            <p className="mt-2 text-xs leading-5 text-muted">{media.platformNote}</p>
           )}
           {media && sourceKind === 'file' && media.fileNote && (
             <p className="mt-2 text-xs leading-5 text-muted">{media.fileNote}</p>
@@ -483,9 +496,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               </label>
             </div>
           </details>
-          {sourceKind === 'dual' ? (
-            <p className="mt-2 text-xs text-muted">마이크와 시스템 음성을 각각 인식해 나와 상대로 표시합니다. 한 스트림으로 섞지 않습니다.</p>
-          ) : diarize ? (
+          {sourceKind !== 'dual' && diarize ? (
             <p className="mt-2 text-xs text-muted">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
           ) : null}
         </div>

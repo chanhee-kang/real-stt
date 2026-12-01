@@ -64,8 +64,8 @@ export type GuideKind = 'tab' | 'system' | 'browser';
 
 export const SOURCE_OPTIONS: { id: SourceKind; label: string; hint: string }[] = [
   { id: 'mic', label: '마이크', hint: '회의 중 내 발화' },
-  { id: 'tab', label: '탭', hint: '다른 탭의 영상 소리' },
-  { id: 'system', label: '시스템', hint: 'Zoom·Teams 등 앱 소리' },
+  { id: 'tab', label: '탭', hint: '다른 탭의 영상·회의 소리' },
+  { id: 'system', label: '시스템', hint: '노트북 스피커·Zoom·Teams 재생음' },
   { id: 'dual', label: '마이크+시스템', hint: '내 목소리와 상대 소리를 따로 인식' },
   { id: 'file', label: '파일', hint: '로컬 영상·음성' },
 ];
