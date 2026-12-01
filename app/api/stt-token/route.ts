@@ -6,6 +6,41 @@ import { HttpError, json, sanitizeDatabaseDetail } from '@/lib/server/http';
 import { enforceRateLimit } from '@/lib/server/rateLimit';
 import { STT_TOKEN_RATE_LIMIT } from '@/lib/types';
 
+const RATE_LIMIT_BUDGET_MS = 150;
+const UPSTREAM_BUDGET_MS = 8_000;
+
+async function softRateLimit(userId: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      enforceRateLimit(userId, 'stt-token', STT_TOKEN_RATE_LIMIT),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RATE_LIMIT_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function createRealtimeToken(apiKey: string): Promise<string> {
+  const client = new ElevenLabsClient({ apiKey });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const created = await Promise.race([
+      client.tokens.singleUse.create(ElevenLabs.SingleUseTokenType.RealtimeScribe),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(Object.assign(new Error('ElevenLabs token timeout'), { code: 'ETIMEDOUT' }));
+        }, UPSTREAM_BUDGET_MS);
+      }),
+    ]);
+    return created.token ?? '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function POST() {
   return withUser(async (user) => {
     const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
@@ -13,12 +48,10 @@ export async function POST() {
       const missing = missingElevenLabsKey();
       throw new HttpError(missing.status, missing.message, missing.code);
     }
-    await enforceRateLimit(user.id, 'stt-token', STT_TOKEN_RATE_LIMIT);
+    await softRateLimit(user.id);
     let token = '';
     try {
-      const client = new ElevenLabsClient({ apiKey });
-      const created = await client.tokens.singleUse.create(ElevenLabs.SingleUseTokenType.RealtimeScribe);
-      token = created.token;
+      token = await createRealtimeToken(apiKey);
     } catch (error) {
       if (error instanceof HttpError) throw error;
       const failure = describeTokenFailure(error);

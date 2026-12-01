@@ -29,6 +29,7 @@ import {
   PARTIAL_FORCE_COMMIT_MS,
   RING_BUFFER_MS,
   SAMPLE_RATE,
+  SCRIBE_TOKEN_TIMEOUT_MS,
 } from '@/lib/types';
 
 type Phase = 'idle' | 'starting' | 'live' | 'stopping';
@@ -651,7 +652,22 @@ export function useLiveSession(options: LiveSessionOptions) {
         return true;
       },
       getSocketUrl: async () => {
-        const response = await fetch('/api/stt-token', { method: 'POST' });
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), SCRIBE_TOKEN_TIMEOUT_MS);
+        let response: Response;
+        try {
+          response = await fetch('/api/stt-token', { method: 'POST', signal: controller.signal });
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            throw new ScribeTokenError(
+              'ElevenLabs 토큰 발급이 시간 초과되었습니다. 네트워크와 ELEVENLABS_API_KEY를 확인하세요.',
+              504,
+            );
+          }
+          throw error;
+        } finally {
+          window.clearTimeout(timer);
+        }
         const payload = await response.json().catch(() => ({})) as { token?: string; modelId?: string; message?: string };
         if (!response.ok || !payload.token) {
           throw new ScribeTokenError(payload.message || 'ElevenLabs 토큰 발급에 실패했습니다.', response.status);
@@ -1081,7 +1097,8 @@ export function useLiveSession(options: LiveSessionOptions) {
       capture: null,
       stream: opened[index] ?? null,
       ring: createRingBuffer(RING_BUFFER_MS),
-      connection: 'connecting',
+      // Stay idle until scribe.start() so the share-picker phase is not labeled “STT connecting”.
+      connection: 'idle',
       level: 0,
       commitPending: false,
       nextIndex: 0,
@@ -1199,9 +1216,41 @@ export function useLiveSession(options: LiveSessionOptions) {
 
     for (const lane of lanes) {
       const scribe = bindLane(lane);
-      await scribe.start();
+      try {
+        await scribe.start();
+      } catch (cause) {
+        if (cancelled()) {
+          abandon();
+          return;
+        }
+        releaseFileBinding();
+        releaseLanes();
+        clearTimers();
+        markPaused();
+        activeRef.current = false;
+        phaseRef.current = 'idle';
+        setPhase('idle');
+        void parkAudioContext();
+        const detail = cause instanceof Error && cause.message
+          ? cause.message
+          : connectionDetailRef.current || '음성 인식에 연결하지 못했습니다.';
+        setError(detail);
+        return;
+      }
       if (cancelled() || !activeRef.current) {
         abandon();
+        return;
+      }
+      if (!scribe.isReady()) {
+        releaseFileBinding();
+        releaseLanes();
+        clearTimers();
+        markPaused();
+        activeRef.current = false;
+        phaseRef.current = 'idle';
+        setPhase('idle');
+        void parkAudioContext();
+        setError(connectionDetailRef.current || '음성 인식 세션이 준비되지 않았습니다. 다시 시도하세요.');
         return;
       }
     }
@@ -1225,10 +1274,16 @@ export function useLiveSession(options: LiveSessionOptions) {
       abandon();
       return;
     }
-    if (connectionRef.current === 'error' || connectionRef.current === 'needs-login' || connectionRef.current === 'suspended') {
+    if (
+      connectionRef.current === 'error'
+      || connectionRef.current === 'needs-login'
+      || connectionRef.current === 'suspended'
+      || connectionRef.current === 'connecting'
+      || connectionRef.current === 'reconnecting'
+    ) {
       const detail = connectionRef.current === 'needs-login'
         ? '로그인이 필요합니다.'
-        : connectionDetailRef.current || '음성 인식 연결에 실패했습니다.';
+        : connectionDetailRef.current || '음성 인식에 연결하지 못했습니다. 다시 시도하세요.';
       await stopRef.current();
       setError(detail);
       return;

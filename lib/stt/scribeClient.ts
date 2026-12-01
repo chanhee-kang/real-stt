@@ -1,4 +1,8 @@
-import { SAMPLE_RATE } from '@/lib/types';
+import {
+  SAMPLE_RATE,
+  SCRIBE_CONNECT_TIMEOUT_MS,
+  SCRIBE_MAX_RECONNECT_ATTEMPTS,
+} from '@/lib/types';
 
 export type ScribeConnection =
   | 'idle'
@@ -74,6 +78,9 @@ const NO_RETRY = new Set([
   'invalid_request',
   'input_error',
 ]);
+
+const CONNECT_FAIL_MESSAGE = '음성 인식 서버가 응답하지 않습니다. 네트워크와 ElevenLabs 상태를 확인한 뒤 다시 시도하세요.';
+const RECONNECT_FAIL_MESSAGE = '음성 인식에 반복해서 연결하지 못했습니다. 잠시 후 다시 시도하세요.';
 
 function scribeFailureMessage(messageType: string): string {
   if (messageType === 'quota_exceeded' || messageType === 'resource_exhausted') {
@@ -188,6 +195,9 @@ export function createScribeClient(input: {
   let authRetries = 0;
   let afterClose: AfterClose = 'backoff';
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let connectTimer: ReturnType<typeof setTimeout> | null = null;
+  let readyWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
+  let initialConnect = false;
 
   const clearTimer = () => {
     if (!timer) return;
@@ -195,8 +205,45 @@ export function createScribeClient(input: {
     timer = null;
   };
 
+  const clearConnectTimer = () => {
+    if (!connectTimer) return;
+    clearTimeout(connectTimer);
+    connectTimer = null;
+  };
+
+  const failReadyWaiter = (message: string) => {
+    const waiter = readyWaiter;
+    readyWaiter = null;
+    waiter?.reject(new Error(message));
+  };
+
+  const resolveReadyWaiter = () => {
+    const waiter = readyWaiter;
+    readyWaiter = null;
+    waiter?.resolve();
+  };
+
+  const hardFail = (state: 'error' | 'needs-login' | 'suspended', message: string) => {
+    stopped = true;
+    afterClose = 'halt';
+    clearTimer();
+    clearConnectTimer();
+    initialConnect = false;
+    input.handlers.onState(state, message);
+    failReadyWaiter(message);
+    try {
+      socket?.close();
+    } catch {
+      // ignore
+    }
+  };
+
   const schedule = (delayMs: number) => {
     if (stopped || timer) return;
+    if (attempt >= SCRIBE_MAX_RECONNECT_ATTEMPTS) {
+      hardFail('error', RECONNECT_FAIL_MESSAGE);
+      return;
+    }
     input.handlers.onState('reconnecting');
     timer = setTimeout(() => {
       timer = null;
@@ -208,6 +255,15 @@ export function createScribeClient(input: {
     const delay = Math.min(30_000, 1000 * 2 ** attempt);
     attempt += 1;
     return delay;
+  };
+
+  const armConnectTimeout = () => {
+    clearConnectTimer();
+    connectTimer = setTimeout(() => {
+      connectTimer = null;
+      if (stopped || ready) return;
+      hardFail('error', CONNECT_FAIL_MESSAGE);
+    }, SCRIBE_CONNECT_TIMEOUT_MS);
   };
 
   const sendPacket = (audioBase64: string, commit: boolean) => {
@@ -229,8 +285,11 @@ export function createScribeClient(input: {
       ready = true;
       attempt = 0;
       authRetries = 0;
+      initialConnect = false;
+      clearConnectTimer();
       input.handlers.onState('open');
       input.handlers.onSessionStarted(payload.session_id ?? '');
+      resolveReadyWaiter();
       return;
     }
     if (messageType === 'partial_transcript') {
@@ -308,11 +367,12 @@ export function createScribeClient(input: {
       return;
     }
     if (NO_RETRY.has(messageType)) {
-      stopped = true;
-      afterClose = 'halt';
-      const suspended = messageType === 'quota_exceeded' || messageType === 'resource_exhausted' || messageType.includes('unaccepted');
-      input.handlers.onState(suspended ? 'suspended' : 'error', scribeFailureMessage(messageType));
-      socket?.close();
+      hardFail(
+        messageType === 'quota_exceeded' || messageType === 'resource_exhausted' || messageType.includes('unaccepted')
+          ? 'suspended'
+          : 'error',
+        scribeFailureMessage(messageType),
+      );
       return;
     }
     afterClose = 'backoff';
@@ -321,6 +381,8 @@ export function createScribeClient(input: {
   const open = (url: string) => {
     const current = ++generation;
     ready = false;
+    clearConnectTimer();
+    armConnectTimeout();
     const next = new WebSocket(url);
     socket = next;
     next.onmessage = (event) => {
@@ -341,18 +403,22 @@ export function createScribeClient(input: {
       closed = true;
       ready = false;
       socket = null;
+      clearConnectTimer();
       if (!expectClose) input.handlers.onPartialLost();
       if (stopped || expectClose) {
         if (expectClose) input.handlers.onState('closed');
+        if (initialConnect) failReadyWaiter(CONNECT_FAIL_MESSAGE);
         return;
       }
       const action = afterClose;
       afterClose = 'backoff';
-      if (action === 'halt') return;
+      if (action === 'halt') {
+        if (initialConnect) failReadyWaiter(CONNECT_FAIL_MESSAGE);
+        return;
+      }
       if (action === 'auth') {
         if (authRetries >= 1) {
-          stopped = true;
-          input.handlers.onState('needs-login', '인증에 실패했습니다. 다시 로그인해 주세요.');
+          hardFail('needs-login', '인증에 실패했습니다. 다시 로그인해 주세요.');
           return;
         }
         authRetries += 1;
@@ -377,8 +443,11 @@ export function createScribeClient(input: {
     } catch (error) {
       if (stopped) return;
       if (error instanceof ScribeTokenError && error.status === 401) {
-        stopped = true;
-        input.handlers.onState('needs-login', '로그인이 필요합니다.');
+        hardFail('needs-login', '로그인이 필요합니다.');
+        return;
+      }
+      if (attempt >= SCRIBE_MAX_RECONNECT_ATTEMPTS) {
+        hardFail('error', error instanceof Error ? error.message : RECONNECT_FAIL_MESSAGE);
         return;
       }
       const message = error instanceof Error ? error.message : '다시 연결하지 못했습니다.';
@@ -397,27 +466,50 @@ export function createScribeClient(input: {
       attempt = 0;
       authRetries = 0;
       afterClose = 'backoff';
+      initialConnect = true;
+      clearTimer();
+      clearConnectTimer();
       input.handlers.onState('connecting');
       try {
         const url = await input.getSocketUrl();
-        if (stopped) return;
-        open(url);
+        if (stopped) {
+          throw new Error(CONNECT_FAIL_MESSAGE);
+        }
+        await new Promise<void>((resolve, reject) => {
+          readyWaiter = { resolve, reject };
+          open(url);
+        });
       } catch (error) {
         stopped = true;
+        clearConnectTimer();
+        clearTimer();
+        initialConnect = false;
+        readyWaiter = null;
         if (error instanceof ScribeTokenError && error.status === 401) {
           input.handlers.onState('needs-login', '로그인이 필요합니다.');
-          return;
+          throw error;
         }
-        const message = error instanceof Error ? error.message : '토큰 발급에 실패했습니다.';
-        input.handlers.onState('error', message);
+        const message = error instanceof Error && error.message
+          ? error.message
+          : '토큰 발급에 실패했습니다.';
+        // hardFail may already have published error/needs-login/suspended.
+        const alreadyTerminal = message === CONNECT_FAIL_MESSAGE
+          || message === RECONNECT_FAIL_MESSAGE
+          || message.includes('로그인이 필요합니다')
+          || message.includes('인증에 실패');
+        if (!alreadyTerminal) input.handlers.onState('error', message);
+        throw error instanceof Error ? error : new Error(message);
       }
     },
     stop: () => {
       stopped = true;
       expectClose = true;
       ready = false;
+      initialConnect = false;
       clearTimer();
+      clearConnectTimer();
       generation += 1;
+      failReadyWaiter(CONNECT_FAIL_MESSAGE);
       socket?.close();
       socket = null;
       input.handlers.onState('closed');

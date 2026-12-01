@@ -341,7 +341,11 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
           <p>
             <strong>{ACTIVITY_LABEL[activity]}</strong>
             <span>
-              {activity === 'connecting' && '음성 인식에 연결하고 있습니다.'}
+              {activity === 'connecting' && (
+                session.connection === 'connecting'
+                  ? (session.connectionDetail || '음성 인식에 연결하고 있습니다.')
+                  : '공유·마이크 입력을 준비하는 중입니다.'
+              )}
               {activity === 'reconnecting' && (session.connectionDetail || '연결이 끊겨 다시 잇는 중입니다.')}
               {activity === 'recording' && '말이 확정되면 자막이 붙습니다.'}
               {activity === 'stopping' && '녹음을 마치고 있습니다.'}

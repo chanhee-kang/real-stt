@@ -94,6 +94,12 @@ export const PARTIAL_FORCE_COMMIT_MS = 1_800;
 export const MAX_CAPTION_CHARS = 240;
 /** Force a Scribe commit when the live partial grows past this length. */
 export const MAX_PARTIAL_CHARS = 280;
+/** Wait for Scribe session_started after opening the WebSocket. */
+export const SCRIBE_CONNECT_TIMEOUT_MS = 12_000;
+/** Abort /api/stt-token if ElevenLabs or DB stalls. */
+export const SCRIBE_TOKEN_TIMEOUT_MS = 10_000;
+/** Give up reconnecting after this many closed sockets. */
+export const SCRIBE_MAX_RECONNECT_ATTEMPTS = 5;
 export const RING_BUFFER_MS = 5_000;
 export const DEFAULT_CHUNK_MS = 100;
 export const MAX_CHUNK_MS = 250;
