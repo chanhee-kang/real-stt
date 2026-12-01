@@ -138,8 +138,15 @@ export function buildScribeUrl(input: {
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
   if (!input.safe) {
-    params.set('vad_threshold', input.playbackAudio ? '0.25' : '0.35');
-    params.set('min_speech_duration_ms', '100');
+    // Mic + filter_background_audio: lower VAD threshold (Scribe defaults ~0.15 when filtering).
+    // Playback/system stays moderately sensitive; never enable background filter on loopback.
+    const vadThreshold = input.filterBackgroundAudio
+      ? '0.2'
+      : input.playbackAudio
+        ? '0.25'
+        : '0.35';
+    params.set('vad_threshold', vadThreshold);
+    params.set('min_speech_duration_ms', input.filterBackgroundAudio ? '120' : '100');
     params.set('min_silence_duration_ms', '100');
     params.set('keepalive_interval_ms', '5000');
     params.set('no_verbatim', 'true');
@@ -147,6 +154,7 @@ export function buildScribeUrl(input: {
   if (!input.safe && liveModel) {
     params.set('diarize', input.diarize ? 'true' : 'false');
     params.set('multilang_mode', 'false');
+    // filter_background_audio is mic-only (and mutually exclusive with diarize).
     if (!input.diarize) params.set('filter_background_audio', input.filterBackgroundAudio ? 'true' : 'false');
   }
   if (input.languageCode && input.languageCode !== 'auto') {

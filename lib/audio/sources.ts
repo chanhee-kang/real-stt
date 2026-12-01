@@ -298,24 +298,48 @@ export async function listAudioInputs(): Promise<MediaDeviceInfo[]> {
   return devices.filter((device) => device.kind === 'audioinput');
 }
 
+async function reinforceMicNoiseConstraints(stream: MediaStream): Promise<MediaStream> {
+  const track = stream.getAudioTracks()[0];
+  if (!track?.applyConstraints) return stream;
+  try {
+    await track.applyConstraints({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    });
+  } catch {
+    // Browser may reject a second apply; keep the stream from getUserMedia.
+  }
+  return stream;
+}
+
 export async function getMicrophoneStream(deviceId?: string): Promise<MediaStream> {
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     throw new SourceError('INSECURE_CONTEXT', INSECURE_MIC_MESSAGE);
   }
+  // Mic-only DSP. Never apply these to getDisplayMedia tracks — that blanks Win Chrome loopback.
   const spoken: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
+    echoCancellation: { ideal: true },
+    noiseSuppression: { ideal: true },
+    autoGainControl: { ideal: true },
     channelCount: { ideal: 1 },
   };
   const attempts: MediaStreamConstraints[] = [];
   if (deviceId) attempts.push({ audio: { ...spoken, deviceId: { ideal: deviceId } } });
   attempts.push({ audio: spoken });
+  attempts.push({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
   attempts.push({ audio: true });
   let last: unknown;
   for (const constraints of attempts) {
     try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      return reinforceMicNoiseConstraints(stream);
     } catch (error) {
       last = error;
       if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) throw error;
@@ -469,8 +493,10 @@ export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null
     ? (media.displayNote || DISPLAY_AUDIO_NOTE)
     : '녹음 시작마다 화면·오디오 공유 창이 열립니다. 공유를 취소하면 마이크로만 녹음합니다.';
   if (kind === 'mic') {
-    if (media && !media.tabAudio && !media.systemAudio) return media.displayNote;
-    return `${shareHint} 공유 오디오가 있으면 재생음도 함께 듣습니다.`;
+    if (media && !media.tabAudio && !media.systemAudio) {
+      return `${media.displayNote} 마이크는 브라우저 잡음 억제와 Scribe 배경음 필터를 켭니다.`;
+    }
+    return `${shareHint} 마이크 구간은 잡음 억제·배경음 필터를 쓰고, 시스템/탭 공유음에는 적용하지 않습니다.`;
   }
   if (kind === 'tab') {
     if (media && !media.tabAudio) return media.displayNote;

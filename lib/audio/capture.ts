@@ -162,10 +162,18 @@ function releaseLatchElement(element: HTMLMediaElement | null): void {
   element.remove();
 }
 
+export type CaptureNoiseMode = 'mic' | 'playback' | 'file';
+
 export async function startCapture(
   stream: MediaStream,
   handlers: CaptureHandlers,
-  options?: { chunkSamples?: number; playbackGain?: number; displayAudio?: boolean },
+  options?: {
+    chunkSamples?: number;
+    playbackGain?: number;
+    displayAudio?: boolean;
+    /** Mic-only WebAudio cleanup. Never use mic DSP on system/tab display capture. */
+    noiseMode?: CaptureNoiseMode;
+  },
 ): Promise<CaptureHandle> {
   const running = await ensureAudioContextRunning();
   const context = sharedContext;
@@ -175,6 +183,8 @@ export async function startCapture(
   }
   captureUsers += 1;
   const isDisplay = Boolean(options?.displayAudio || stream.getVideoTracks().length > 0);
+  const noiseMode: CaptureNoiseMode = options?.noiseMode
+    ?? (isDisplay ? 'playback' : 'mic');
   let latch: HTMLVideoElement | null = null;
   try {
     await ensureWorklet(context);
@@ -201,6 +211,26 @@ export async function startCapture(
     processorOptions: { chunkSamples },
   });
 
+  // Mic-only gentle cleanup. System/tab stay passthrough (+gain) so loopback is not blanked.
+  const micNodes: AudioNode[] = [];
+  let chainHead: AudioNode = source;
+  if (noiseMode === 'mic') {
+    const highpass = context.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 85;
+    highpass.Q.value = 0.707;
+    const compressor = context.createDynamicsCompressor();
+    compressor.threshold.value = -28;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 2.5;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.2;
+    source.connect(highpass);
+    highpass.connect(compressor);
+    chainHead = compressor;
+    micNodes.push(highpass, compressor);
+  }
+
   node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
     if (!(event.data instanceof ArrayBuffer)) return;
     const samples = new Int16Array(event.data);
@@ -219,7 +249,7 @@ export async function startCapture(
 
   // Pull the graph without routing to speakers (no context.destination).
   const sink = context.createMediaStreamDestination();
-  source.connect(inputGain);
+  chainHead.connect(inputGain);
   inputGain.connect(analyser);
   analyser.connect(node);
   node.connect(sink);
@@ -269,6 +299,7 @@ export async function startCapture(
     stop: async () => {
       cancelAnimationFrame(frame);
       source.disconnect();
+      for (const item of micNodes) item.disconnect();
       inputGain.disconnect();
       analyser.disconnect();
       node.disconnect();

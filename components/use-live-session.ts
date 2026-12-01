@@ -665,6 +665,7 @@ export function useLiveSession(options: LiveSessionOptions) {
           keyterms: keytermsRef.current,
           vadSilenceThresholdSecs: current.vadSeconds,
           diarize: lane.diarize,
+          // Mic-only: browser NS + Scribe background filter. Never on system/tab (blanks / drops speech).
           filterBackgroundAudio: !lane.diarize && lane.sourceKind === 'mic',
           playbackAudio: lane.sourceKind === 'system' || lane.sourceKind === 'tab',
           safe: safeSocket,
@@ -1107,6 +1108,7 @@ export function useLiveSession(options: LiveSessionOptions) {
         return;
       }
       const playback = lane.sourceKind === 'system' || lane.sourceKind === 'tab';
+      const noiseMode = playback ? 'playback' as const : lane.sourceKind === 'file' ? 'file' as const : 'mic' as const;
       lane.capture = await startCapture(stream as MediaStream, {
         onChunk: (audioBase64, durationMs) => {
           if (pausedRef.current && lane.sourceKind === 'file') return;
@@ -1137,8 +1139,9 @@ export function useLiveSession(options: LiveSessionOptions) {
         },
       }, {
         chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE),
-        playbackGain: playback ? 1.8 : 1,
+        playbackGain: playback ? 1.8 : noiseMode === 'mic' ? 1.15 : 1,
         displayAudio: playback,
+        noiseMode,
       });
 
       // Soft warn only — do not kill the session on a short quiet stretch after share.
