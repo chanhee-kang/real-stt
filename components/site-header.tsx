@@ -46,7 +46,7 @@ export function SiteHeader() {
   };
 
   return (
-    <header className="border-b border-line bg-paper">
+    <header className="bg-paper shadow-[0_1px_2px_rgb(0_0_0/14%),0_1px_3px_rgb(0_0_0/8%)]">
       <div className="mx-auto flex min-h-12 w-full max-w-[1120px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-2 md:px-8">
         <Link href="/" className="text-[0.8125rem] font-medium tracking-tight">실시간 번역</Link>
         <nav className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[0.8125rem]">

@@ -44,6 +44,26 @@ const CONNECTION_LABEL = {
   closed: '종료',
 } as const;
 
+type Activity = 'idle' | 'connecting' | 'reconnecting' | 'recording' | 'stopping' | 'error';
+
+const ACTIVITY_LABEL: Record<Activity, string> = {
+  idle: '대기',
+  connecting: '연결 중',
+  reconnecting: '다시 연결 중',
+  recording: '녹음 중',
+  stopping: '정지 중',
+  error: '오류',
+};
+
+function activityOf(phase: string, connection: string): Activity {
+  if (phase === 'stopping') return 'stopping';
+  if (connection === 'reconnecting') return 'reconnecting';
+  if (phase === 'starting' || connection === 'connecting') return 'connecting';
+  if (phase === 'live') return 'recording';
+  if (connection === 'error' || connection === 'suspended' || connection === 'needs-login') return 'error';
+  return 'idle';
+}
+
 type HomeScreenProps = {
   elevenlabsConfigured: boolean;
   anthropicConfigured: boolean;
@@ -288,6 +308,11 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
 
   const currentNote = visibleNotes.find((note) => note.id === session.noteId);
   const noteTitle = currentNote ? noteLabel(currentNote) : '새 노트';
+  const activity = activityOf(session.phase, session.connection);
+  const chipLabel = activity === 'idle' || activity === 'error'
+    ? CONNECTION_LABEL[session.connection]
+    : ACTIVITY_LABEL[activity];
+  const showBanner = activity === 'connecting' || activity === 'reconnecting' || activity === 'recording' || activity === 'stopping';
   const buttonStatus = session.error
     || session.notice
     || (session.connectionDetail && session.connection !== 'open' ? session.connectionDetail : null);
@@ -312,7 +337,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   );
 
   return (
-    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
+    <div className="desk flex h-dvh min-h-0 w-full overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
       {notesOpen && (
         <button
           type="button"
@@ -321,23 +346,13 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           onClick={() => setNotesOpen(false)}
         />
       )}
-      <aside className={`${notesOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-40 h-dvh w-[min(18.5rem,88vw)] flex-col border-r border-line bg-paper pt-[env(safe-area-inset-top)] md:static md:flex md:h-auto md:w-[272px] md:pt-0`}>
-        <div className="flex items-center justify-between px-5 pb-2 pt-5">
-          <p className="text-[15px] font-medium tracking-tight">실시간 번역</p>
+      <aside className={`desk-drawer ${notesOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-40 h-dvh w-[min(18.5rem,88vw)] flex-col bg-paper pt-[env(safe-area-inset-top)] md:static md:flex md:h-auto md:w-[280px] md:pt-0`}>
+        <div className="flex items-center justify-between px-4 pb-2 pt-4">
+          <p className="text-base font-medium tracking-tight">실시간 번역</p>
           <button type="button" className="h-11 px-2 text-sm text-muted md:hidden" onClick={() => setNotesOpen(false)}>
             닫기
           </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            void session.newNote();
-            setNotesOpen(false);
-          }}
-          className="mx-3 mb-2 min-h-11 rounded-lg px-3 py-2.5 text-left text-sm text-ink hover:bg-soft"
-        >
-          + 새 노트
-        </button>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
           {!email && email !== undefined && (
             <p className="px-3 py-2 text-sm text-muted">로그인하면 노트가 남습니다.</p>
@@ -357,7 +372,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
                       setNotesOpen(false);
                       void session.openNote(note.id);
                     }}
-                    className={`w-full rounded-lg px-3 py-2.5 text-left disabled:opacity-60 ${selected ? 'bg-soft' : 'hover:bg-soft'}`}
+                    className={`note-item ${selected ? 'is-selected' : ''}`}
                   >
                     <span className="block truncate text-sm text-ink">{noteLabel(note)}</span>
                     <span className="mt-0.5 block text-xs text-muted">{formatNoteWhen(note.startedAt)}</span>
@@ -399,26 +414,43 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         </div>
       </aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 px-4 pt-3 md:hidden">
+      <header className="desk-bar">
         <button
           type="button"
-          className="grid h-11 w-11 shrink-0 place-items-center"
+          className="grid h-11 w-11 shrink-0 place-items-center md:hidden"
           aria-label="노트 목록"
           aria-expanded={notesOpen}
           onClick={() => setNotesOpen(true)}
         >
           <span className="flex flex-col gap-1" aria-hidden="true">
-            <span className="block h-px w-4 bg-ink" />
-            <span className="block h-px w-4 bg-ink" />
-            <span className="block h-px w-4 bg-ink" />
+            <span className="block h-0.5 w-4 rounded-full bg-ink" />
+            <span className="block h-0.5 w-4 rounded-full bg-ink" />
+            <span className="block h-0.5 w-4 rounded-full bg-ink" />
           </span>
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-medium">{noteTitle}</h1>
-          <p className="text-xs text-muted">{CONNECTION_LABEL[session.connection]}</p>
+          <h1 className="desk-title">{noteTitle}</h1>
         </div>
+        <span className={`status-chip is-${activity === 'idle' ? (session.connection === 'error' || session.connection === 'suspended' || session.connection === 'needs-login' ? 'error' : 'idle') : activity}`} role="status">
+          {chipLabel}
+        </span>
         {exportMenu()}
-      </div>
+      </header>
+      {showBanner && (
+        <div className={`status-banner is-${activity}`} role="status">
+          <span className="status-banner-mark" aria-hidden="true" />
+          <p>
+            <strong>{ACTIVITY_LABEL[activity]}</strong>
+            <span>
+              {activity === 'connecting' && '음성 인식에 연결하고 있습니다.'}
+              {activity === 'reconnecting' && (session.connectionDetail || '연결이 끊겨 다시 잇는 중입니다.')}
+              {activity === 'recording' && '말이 확정되면 자막이 붙습니다.'}
+              {activity === 'stopping' && '녹음을 마치고 있습니다.'}
+            </span>
+          </p>
+          {activity === 'recording' && <span className="status-banner-time">{formatTimer(elapsedMs)}</span>}
+        </div>
+      )}
       <div className="flex flex-col gap-2 px-4 pt-4 md:px-8 md:pt-5 lg:px-14">
         {(!elevenlabsConfigured || !anthropicConfigured) && (
           <div role="alert" className="note">
@@ -440,14 +472,6 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           </p>
         )}
         {session.notice && <p role="status" className="note">{session.notice}</p>}
-      </div>
-
-      <div className="hidden flex-wrap items-end justify-between gap-3 px-4 pb-2 pt-4 md:flex md:px-8 lg:px-14">
-        <div>
-          <h1 className="max-w-xl truncate text-lg font-medium">{noteTitle}</h1>
-          <p className="mt-1 text-xs text-muted">{CONNECTION_LABEL[session.connection]}</p>
-        </div>
-        {exportMenu()}
       </div>
 
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-4 md:px-8 lg:px-14">
@@ -606,7 +630,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           fontSize={fontSize}
           fileMode={sourceKind === 'file'}
           stage={stage}
-          liveLabel={session.phase === 'starting' || session.connection === 'connecting' ? '연결 중' : '연결됨'}
+          liveLabel={activity === 'connecting' || activity === 'reconnecting' ? ACTIVITY_LABEL[activity] : '녹음 중'}
           detail={session.error || session.connectionDetail}
           onRetry={session.retrySegment}
           onSeek={(seconds) => {
@@ -624,9 +648,9 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         </div>
       )}
 
-      <footer className="shrink-0 border-t border-line bg-paper px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
+      <footer className="desk-footer shrink-0 bg-paper px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))]">
         <div className="flex flex-col items-center gap-2">
-          <p className="text-[1.05rem] tracking-[0.04em] text-ink tabular-nums">{formatTimer(elapsedMs)}</p>
+          <p className="text-base font-medium tracking-[0.04em] text-ink tabular-nums">{formatTimer(elapsedMs)}</p>
           <div className={`meter mx-auto ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
             <span style={{ width: `${meter}%` }} />
           </div>
@@ -634,14 +658,14 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
             type="button"
             onClick={onPrimary}
             disabled={session.phase === 'starting' || session.phase === 'stopping' || email === undefined}
-            className={`record-button touch-manipulation ${session.phase === 'live' ? 'is-recording' : ''}`}
+            className={`record-button touch-manipulation ${session.phase === 'live' ? 'is-recording' : ''} ${session.phase === 'starting' ? 'is-connecting' : ''} ${session.phase === 'stopping' ? 'is-stopping' : ''}`}
             aria-label={recordLabel}
             aria-pressed={session.phase === 'live'}
           >
-            {session.phase === 'live' || session.phase === 'stopping' ? <span className="block size-3 rounded-[2px] bg-white" /> : null}
+            {activity === 'recording' || activity === 'stopping' ? <span className="block size-3.5 rounded-[3px] bg-white" /> : null}
           </button>
           <p className={`max-w-md px-4 text-center text-xs ${session.error ? 'text-record' : 'text-muted'}`}>
-            {session.phase === 'live' ? '녹음 중' : recordLabel}
+            {activity === 'recording' ? '녹음 중' : activity === 'idle' ? recordLabel : ACTIVITY_LABEL[activity]}
             {buttonStatus ? ` · ${buttonStatus}` : ''}
           </p>
         </div>

@@ -69,7 +69,7 @@ export function TranscriptPane({
           <div className="flex min-h-[8rem] flex-1 flex-col justify-center md:min-h-[16rem]">
             {stage === 'listening' ? (
               <>
-                <p className="text-sm text-muted">녹음 중</p>
+                <p className="text-sm text-muted">{liveLabel}</p>
                 <p className="mt-2 text-[1.35rem] leading-relaxed text-ink">듣고 있습니다.</p>
                 <p className="mt-2 text-sm text-muted">말이 확정되면 자막이 여기에 붙습니다.</p>
               </>
@@ -121,10 +121,10 @@ function StageLine({
 }) {
   if (stage === 'reading' || (stage === 'empty' && !hasText)) return null;
   if (stage === 'listening') {
+    const connecting = liveLabel !== '녹음 중';
     return (
-      <p className="mb-6 flex items-center gap-2 text-xs text-muted">
-        <span className="inline-block size-1.5 rounded-full bg-record" aria-hidden="true" />
-        {hasText ? '녹음 중' : liveLabel}
+      <p className={`status-chip ${connecting ? 'is-connecting' : 'is-recording'} mb-6`}>
+        {connecting ? liveLabel : '녹음 중'}
       </p>
     );
   }
