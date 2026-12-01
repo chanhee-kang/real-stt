@@ -46,9 +46,12 @@ export function SiteHeader() {
   };
 
   return (
-    <header className="bg-paper pt-[env(safe-area-inset-top)] shadow-[0_1px_2px_rgb(0_0_0/14%),0_1px_3px_rgb(0_0_0/8%)]">
+    <header className="border-b border-line bg-surface pt-[env(safe-area-inset-top)] shadow-[var(--shadow-1)]">
       <div className="mx-auto flex min-h-12 w-full max-w-[1120px] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-1.5 md:px-8 md:py-2">
-        <Link href="/" className="inline-flex min-h-11 items-center text-[0.875rem] font-medium tracking-tight">실시간 번역</Link>
+        <Link href="/" className="inline-flex min-h-11 items-center gap-2 text-[0.9375rem] font-semibold tracking-tight">
+          <span className="app-brand-mark" aria-hidden="true">실</span>
+          실시간 번역
+        </Link>
         <nav className="flex flex-wrap items-center justify-end gap-x-1 gap-y-1 text-[0.8125rem]">
           <Link href="/" className={`inline-flex min-h-11 items-center px-2.5 ${mark('/')}`}>번역</Link>
           <Link href="/glossary" className={`inline-flex min-h-11 items-center px-2.5 ${mark('/glossary')}`}>용어집</Link>

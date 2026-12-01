@@ -18,9 +18,9 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
   });
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-4" role="presentation">
-      <div role="dialog" aria-modal="true" aria-labelledby="share-guide-title" className="max-h-[min(88dvh,40rem)] w-full max-w-lg overflow-y-auto border border-line bg-paper p-5">
-        <h2 id="share-guide-title" className="font-text text-xl font-normal md:text-2xl">
+    <div className="share-guide-backdrop" role="presentation">
+      <div role="dialog" aria-modal="true" aria-labelledby="share-guide-title" className="share-guide-panel">
+        <h2 id="share-guide-title" className="text-xl font-semibold tracking-tight md:text-2xl">
           {kind === 'tab' && '탭 오디오가 필요합니다'}
           {kind === 'system' && '시스템 오디오가 필요합니다'}
           {kind === 'browser' && '이 브라우저는 1차에서 지원하지 않습니다'}

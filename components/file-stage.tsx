@@ -39,9 +39,9 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
   };
 
   return (
-    <section className="flex min-h-0 flex-col gap-3 border-b border-line px-4 py-4 md:px-8 lg:border-r lg:border-b-0 lg:py-6 lg:pr-6 lg:pl-14">
+    <section className="file-stage">
       <div className="flex items-end justify-between gap-3">
-        <label className="field">
+        <label className="app-field">
           로컬 파일
           <input
             type="file"
@@ -55,7 +55,7 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
         </label>
         {fileName && <p className="max-w-[14rem] truncate text-xs text-muted">{fileName}</p>}
       </div>
-      <div className="relative overflow-hidden bg-ink">
+      <div className="relative overflow-hidden rounded-[var(--radius-md)] bg-navy">
         <video
           ref={videoRef}
           controls
@@ -64,19 +64,19 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
           onError={() => onCodecError('이 브라우저는 파일의 코덱을 재생할 수 없습니다. H.264/AAC mp4를 사용하세요.')}
           className="aspect-video w-full bg-black"
         />
-        <div className="pointer-events-none absolute inset-x-0 bottom-16 bg-ink px-3 py-2 text-paper">
+        <div className="pointer-events-none absolute inset-x-0 bottom-16 bg-navy/90 px-3 py-2 text-paper">
           {!partial && overlaySpeaker && (
             <p className="mb-1 text-[0.6875rem] tracking-[0.08em] text-paper/70">{overlaySpeaker}</p>
           )}
           {overlayTranslation && (
-            <p className="font-text text-base leading-snug">{overlayTranslation}</p>
+            <p className="text-base leading-snug">{overlayTranslation}</p>
           )}
           <p className={partial || !overlayTranslation ? 'text-sm italic text-paper/70' : 'mt-1 text-xs text-paper/70'}>
             {overlaySource || '자막이 여기 표시됩니다'}
           </p>
         </div>
       </div>
-      <p className="text-xs leading-5 text-muted">
+      <p className="app-help">
         재생 속도는 1배속으로 고정됩니다. 일시정지는 음성 전송을 멈추고, 탐색은 진행 중인 문장을 확정합니다. 파일은 서버로 올라가지 않습니다.
       </p>
     </section>
