@@ -557,8 +557,8 @@ export function useLiveSession(options: LiveSessionOptions) {
     const sessionId = sessionIdRef.current;
     try {
       await persistSegments();
+      endedRef.current = true;
       if (sessionId && !localOnlyRef.current) {
-        endedRef.current = true;
         await fetch(`/api/sessions/${sessionId}`, {
           method: 'PATCH',
           headers: { 'content-type': 'application/json' },
@@ -635,7 +635,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       audioClockRef.current = { accumulatedMs: seconds * 1000, runningSince: null };
       if (!session.endedAt) {
         setConnection('closed');
-        setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 이어서 듣습니다.');
+        setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 새 녹음으로 초기화됩니다.');
       }
     };
     void restore();
@@ -997,27 +997,50 @@ export function useLiveSession(options: LiveSessionOptions) {
       abandon();
       return;
     }
-    const continuing = Boolean(sessionIdRef.current) && !endedRef.current;
-    const localFallback = '데이터베이스에 저장하지 않고 이 브라우저에서만 녹음합니다. 노트를 남기려면 Vercel의 DATABASE_URL을 확인하세요.';
-    const sessionResponse = continuing
-      ? null
-      : await fetch('/api/sessions', {
-        method: 'POST',
+    // RST-39: every record start is a fresh note — clear captions, queue, and prior session.
+    const previousSessionId = sessionIdRef.current;
+    const previousWasOpen = Boolean(previousSessionId) && !endedRef.current && !localOnlyRef.current;
+    const previousAudioSeconds = audioSeconds();
+    queue().cancelAll();
+    clearPending();
+    recentCommitRef.current.clear();
+    partialStableRef.current.clear();
+    draftsRef.current.clear();
+    speechRef.current = new Map();
+    useSegmentStore.getState().reset();
+    setSamples([]);
+    setRecordedSeconds(0);
+    setSessionStartedAt(Date.now());
+    audioClockRef.current = { accumulatedMs: 0, runningSince: null };
+    if (previousWasOpen && previousSessionId) {
+      void fetch(`/api/sessions/${previousSessionId}`, {
+        method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          sourceKind: settings.sourceKind,
-          sourceLang: settings.sourceLang,
-          targetLang: settings.targetLang,
-          quality: qualityOn(),
-        }),
-      });
+        body: JSON.stringify({ endedAt: new Date().toISOString(), audioSeconds: previousAudioSeconds }),
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+    endedRef.current = true;
+    sessionIdRef.current = null;
+
+    const localFallback = '데이터베이스에 저장하지 않고 이 브라우저에서만 녹음합니다. 노트를 남기려면 Vercel의 DATABASE_URL을 확인하세요.';
+    const sessionResponse = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sourceKind: settings.sourceKind,
+        sourceLang: settings.sourceLang,
+        targetLang: settings.targetLang,
+        quality: qualityOn(),
+      }),
+    });
     glossaryResponse = await fetch('/api/glossary');
 
     if (cancelled()) {
       abandon();
       return;
     }
-    if (sessionResponse && !sessionResponse.ok) {
+    if (!sessionResponse.ok) {
       const body = await sessionResponse.json().catch(() => ({})) as { error?: string; message?: string };
       const databaseDown = sessionResponse.status >= 500
         || body.error === 'not_configured'
@@ -1041,24 +1064,15 @@ export function useLiveSession(options: LiveSessionOptions) {
       abandon();
       return;
     }
-    if (!continuing) {
-      const sessionBody = sessionResponse?.ok
+    {
+      const sessionBody = sessionResponse.ok
         ? await sessionResponse.json() as { sessionId?: string; localOnly?: boolean; message?: string }
         : { localOnly: true };
       const localOnly = Boolean(sessionBody.localOnly) || !sessionBody.sessionId;
       const sessionId = sessionBody.sessionId || crypto.randomUUID();
       localOnlyRef.current = localOnly;
       rememberSession(sessionId, false);
-      useSegmentStore.getState().reset();
-      recentCommitRef.current.clear();
-      partialStableRef.current.clear();
-      setSamples([]);
-      setRecordedSeconds(0);
-      setSessionStartedAt(Date.now());
-      audioClockRef.current = { accumulatedMs: 0, runningSince: null };
       if (localOnly) setNotice(sessionBody.message || localFallback);
-    } else {
-      localOnlyRef.current = false;
     }
     if (glossaryResponse.ok) {
       const glossary = await glossaryResponse.json() as { items?: GlossaryItem[] };
@@ -1394,7 +1408,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     setError(null);
     if (!loaded.endedAt) {
       setConnection('closed');
-      setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 이어서 듣습니다.');
+      setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 새 녹음으로 초기화됩니다.');
       return;
     }
     setConnection('idle');
