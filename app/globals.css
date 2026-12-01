@@ -435,21 +435,21 @@ select.underline-control {
 
 .desk-footer {
   background: var(--color-paper);
-  box-shadow: 0 -1px 3px rgb(0 0 0 / 12%);
-  padding: 0.75rem 1rem max(0.85rem, env(safe-area-inset-bottom));
+  box-shadow: 0 -1px 0 var(--color-line);
+  padding: 0.45rem 1rem max(0.55rem, env(safe-area-inset-bottom));
 }
 
 .desk-footer-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.28rem;
 }
 
 .desk-footer-timer {
-  font-size: 1rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--color-ink);
 }
 
@@ -457,8 +457,8 @@ select.underline-control {
   max-width: 28rem;
   padding: 0 1rem;
   text-align: center;
-  font-size: 0.75rem;
-  line-height: 1.45;
+  font-size: 0.6875rem;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -745,35 +745,37 @@ select.underline-control {
 
 .record-button {
   display: grid;
-  width: 3.5rem;
-  height: 3.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
   place-items: center;
-  border: 0;
+  border: 2.5px solid color-mix(in srgb, var(--color-record) 58%, var(--color-paper));
   border-radius: 999px;
   background: var(--color-record);
   color: white;
-  font-size: 0.875rem;
+  font-size: 0.75rem;
   line-height: 1;
-  box-shadow: var(--shadow-2);
+  box-shadow: none;
 }
 
 .record-button:disabled {
   background: #ef9a9a;
+  border-color: color-mix(in srgb, #ef9a9a 58%, var(--color-paper));
   box-shadow: none;
 }
 
 .record-button.is-connecting,
 .record-button.is-connecting:disabled {
   background: var(--color-paper);
+  border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-paper));
   color: var(--color-primary);
-  box-shadow: var(--shadow-2);
+  box-shadow: none;
   opacity: 1;
 }
 
 .record-button.is-connecting::after {
   content: "";
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1rem;
+  height: 1rem;
   border: 2px solid color-mix(in srgb, var(--color-primary) 28%, transparent);
   border-top-color: var(--color-primary);
   border-radius: 999px;
@@ -783,7 +785,8 @@ select.underline-control {
 .record-button.is-stopping,
 .record-button.is-stopping:disabled {
   background: var(--color-record);
-  box-shadow: var(--shadow-2);
+  border-color: color-mix(in srgb, var(--color-record) 58%, var(--color-paper));
+  box-shadow: none;
   opacity: 1;
 }
 
@@ -805,12 +808,12 @@ select.underline-control {
 }
 
 .record-button.is-recording {
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-record) 22%, transparent), var(--shadow-2);
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .record-button.is-recording {
-    animation: record-pulse 1.6s ease-out infinite;
+    animation: record-pulse 1.8s ease-out infinite;
   }
 }
 
@@ -819,7 +822,7 @@ select.underline-control {
 }
 
 @keyframes record-pulse {
-  50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--color-record) 8%, transparent), var(--shadow-2); }
+  50% { border-color: color-mix(in srgb, var(--color-record) 35%, var(--color-paper)); }
 }
 
 @media (max-width: 767px) {
@@ -930,23 +933,24 @@ select.underline-control {
   }
 
   .desk-footer {
-    padding: 0.65rem 0.75rem max(0.75rem, env(safe-area-inset-bottom));
+    padding: 0.4rem 0.75rem max(0.5rem, env(safe-area-inset-bottom));
   }
 
   .record-button {
-    width: 4.25rem;
-    height: 4.25rem;
+    width: 2.75rem;
+    height: 2.75rem;
   }
 
   .desk-footer-meter.meter,
   .meter {
-    width: min(11rem, 56vw);
+    width: min(7.5rem, 42vw);
+    height: 6px;
   }
 
   .caption-overlay {
     right: max(0.5rem, env(safe-area-inset-right));
     left: max(0.5rem, env(safe-area-inset-left));
-    bottom: calc(8.5rem + env(safe-area-inset-bottom));
+    bottom: calc(6.75rem + env(safe-area-inset-bottom));
     width: auto;
     height: min(15rem, 38vh);
   }
@@ -1002,19 +1006,19 @@ select.underline-control {
   }
 
   .desk-footer {
-    padding-top: 0.35rem;
-    padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
+    padding-top: 0.25rem;
+    padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
   }
 
   .desk-footer-inner {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 0.55rem 1rem;
+    gap: 0.35rem 0.75rem;
   }
 
   .desk-footer-timer {
-    font-size: 0.875rem;
+    font-size: 0.75rem;
   }
 
   .desk-footer-status {
@@ -1024,12 +1028,12 @@ select.underline-control {
   }
 
   .record-button {
-    width: 3.5rem;
-    height: 3.5rem;
+    width: 2.5rem;
+    height: 2.5rem;
   }
 
   .caption-overlay {
-    bottom: calc(5.5rem + env(safe-area-inset-bottom));
+    bottom: calc(4.75rem + env(safe-area-inset-bottom));
     height: min(12rem, 48vh);
   }
 }

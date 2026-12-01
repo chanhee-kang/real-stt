@@ -572,7 +572,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
             aria-label={recordLabel}
             aria-pressed={session.phase === 'live'}
           >
-            {activity === 'recording' || activity === 'stopping' ? <span className="block size-3.5 rounded-[3px] bg-white" /> : null}
+            {activity === 'recording' || activity === 'stopping' ? <span className="block size-2.5 rounded-[2px] bg-white" /> : null}
           </button>
           <p className={`desk-footer-status ${session.error ? 'text-record' : 'text-muted'}`}>
             {activity === 'recording' ? '녹음 중' : activity === 'idle' ? recordLabel : ACTIVITY_LABEL[activity]}
