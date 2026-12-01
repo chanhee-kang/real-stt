@@ -1040,26 +1040,26 @@ export function useLiveSession(options: LiveSessionOptions) {
         },
       }, {
         chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE),
-        playbackGain: playback ? 1.6 : 1,
+        playbackGain: playback ? 1.8 : 1,
+        displayAudio: playback,
       });
 
-      // Fail loud: a live display-audio track with flat PCM means capture never reached STT.
+      // Soft warn only — do not kill the session on a short quiet stretch after share.
       if (playback) {
         window.setTimeout(() => {
           if (!activeRef.current || cancelled()) return;
           const peak = Math.max(peakRms, lane.capture?.getPeakRms() ?? 0);
-          if (peak >= SPEECH_RMS * 0.35) return;
+          if (peak >= SPEECH_RMS * 0.25) return;
           const track = lane.stream?.getAudioTracks()[0];
           if (!track || track.readyState !== 'live') return;
           levelAlertRef.current = true;
           setLevelAlert(true);
-          const message = lane.sourceKind === 'tab'
-            ? '탭 오디오가 STT로 들어오지 않습니다. 공유 창에서 소리가 나는 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시작하세요.'
-            : '시스템 오디오가 STT로 들어오지 않습니다. ‘전체 화면’ + ‘시스템 오디오 공유’인지 확인하거나, 입력에서 ‘탭’으로 바꿔 다시 시도하세요.';
-          setGuide(lane.sourceKind === 'tab' ? 'tab' : 'system');
-          setError(message);
-          void stopRef.current();
-        }, 2800);
+          setNotice(
+            lane.sourceKind === 'tab'
+              ? '아직 탭 오디오 레벨이 약합니다. 해당 탭에서 재생 중인지, ‘탭 오디오 공유’가 켜져 있는지 확인하세요.'
+              : '아직 시스템 오디오 레벨이 약합니다. 전체 화면 + ‘시스템 오디오 공유’인지, 지금 소리가 나는지 확인하세요. 계속 무음이면 입력에서 ‘탭’을 쓰세요.',
+          );
+        }, 5000);
       }
     }
 

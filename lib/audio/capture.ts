@@ -1,4 +1,3 @@
-import { isIosDevice } from '@/lib/audio/sources';
 import { SAMPLE_RATE } from '@/lib/types';
 
 export type CaptureHandlers = {
@@ -30,13 +29,9 @@ function audioContextConstructor(): AudioContextConstructor | null {
 }
 
 function createAudioContext(Ctor: AudioContextConstructor): AudioContext {
-  const ios = typeof navigator !== 'undefined' && isIosDevice(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
-  if (ios) return new Ctor();
-  try {
-    return new Ctor({ sampleRate: SAMPLE_RATE });
-  } catch {
-    return new Ctor();
-  }
+  // Use the hardware / default rate. Forcing 16000 breaks Chromium MediaStreamSource for
+  // getDisplayMedia audio on Windows; pcm16-writer already resamples to 16 kHz for Scribe.
+  return new Ctor();
 }
 
 function shouldAutoResume(): boolean {
@@ -121,36 +116,38 @@ function toBase64(buffer: ArrayBuffer): string {
 }
 
 /**
- * Chrome often feeds silence into createMediaStreamSource unless the same MediaStream is
- * also attached to a muted, playing HTMLMediaElement (display-capture / WebRTC quirk).
+ * Play the display MediaStream on a hidden element. Do NOT set element.muted — that can
+ * zero MediaElementSource output. Volume stays audible to the graph; we mute at destination.
  */
-async function latchStreamElement(stream: MediaStream): Promise<HTMLMediaElement | null> {
-  if (typeof document === 'undefined') return null;
-  const hasVideo = stream.getVideoTracks().length > 0;
-  const element = document.createElement(hasVideo ? 'video' : 'audio');
-  element.setAttribute('playsinline', 'true');
-  element.setAttribute('aria-hidden', 'true');
-  element.muted = true;
-  element.defaultMuted = true;
-  element.autoplay = true;
-  if (hasVideo) {
-    const video = element as HTMLVideoElement;
-    video.playsInline = true;
-    video.width = 1;
-    video.height = 1;
-  }
-  element.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;bottom:0;';
-  element.srcObject = stream;
-  document.body.appendChild(element);
+async function playDisplayElement(stream: MediaStream): Promise<HTMLVideoElement> {
+  const video = document.createElement('video');
+  video.setAttribute('playsinline', 'true');
+  video.setAttribute('aria-hidden', 'true');
+  video.playsInline = true;
+  video.autoplay = true;
+  video.muted = false;
+  video.defaultMuted = false;
+  video.volume = 1;
+  video.width = 2;
+  video.height = 2;
+  video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:-9999px;bottom:0;';
+  video.srcObject = stream;
+  document.body.appendChild(video);
+  // Ensure tracks are enabled before play (picker can return muted-by-default tracks).
+  stream.getAudioTracks().forEach((track) => {
+    if (!track.enabled) track.enabled = true;
+  });
   try {
-    await element.play();
+    await video.play();
   } catch {
-    // Autoplay may still settle after resume; keep the element attached either way.
+    // Retry once after a short beat — share picker often steals focus.
+    await new Promise<void>((resolve) => { window.setTimeout(resolve, 100); });
+    await video.play().catch(() => undefined);
   }
-  return element;
+  return video;
 }
 
-function releaseLatchElement(element: HTMLMediaElement | null): void {
+function releaseDisplayElement(element: HTMLMediaElement | null): void {
   if (!element) return;
   try {
     element.pause();
@@ -164,7 +161,7 @@ function releaseLatchElement(element: HTMLMediaElement | null): void {
 export async function startCapture(
   stream: MediaStream,
   handlers: CaptureHandlers,
-  options?: { chunkSamples?: number; playbackGain?: number },
+  options?: { chunkSamples?: number; playbackGain?: number; displayAudio?: boolean },
 ): Promise<CaptureHandle> {
   const running = await ensureAudioContextRunning();
   const context = sharedContext;
@@ -173,38 +170,58 @@ export async function startCapture(
     throw new Error('오디오 엔진이 일시 정지되었습니다. 페이지를 한 번 클릭한 뒤 다시 녹음하세요.');
   }
   captureUsers += 1;
-  let latch: HTMLMediaElement | null = null;
+  const isDisplay = Boolean(options?.displayAudio || stream.getVideoTracks().length > 0);
+  let displayElement: HTMLVideoElement | null = null;
   try {
     await ensureWorklet(context);
-    // Display shares include a video track from the picker. Chrome often delivers silent
-    // samples to createMediaStreamSource unless that stream is also playing on a muted element.
-    if (stream.getVideoTracks().length > 0 || options?.playbackGain) {
-      latch = await latchStreamElement(stream);
-    }
+    if (isDisplay) displayElement = await playDisplayElement(stream);
   } catch (error) {
-    releaseLatchElement(latch);
+    releaseDisplayElement(displayElement);
     captureUsers = Math.max(0, captureUsers - 1);
     throw error;
   }
 
   let chunkSamples = options?.chunkSamples ?? 1600;
   let peakRms = 0;
-  const source = context.createMediaStreamSource(stream);
+  // Display audio: MediaElementSource is reliable on Windows Chrome.
+  // Mic: MediaStreamSource (no element).
+  let source: AudioNode;
+  if (isDisplay && displayElement) {
+    source = context.createMediaElementSource(displayElement);
+  } else {
+    source = context.createMediaStreamSource(stream);
+  }
+
   const inputGain = context.createGain();
   inputGain.gain.value = Math.max(0.5, Math.min(3, options?.playbackGain ?? 1));
   const analyser = context.createAnalyser();
-  analyser.fftSize = 1024;
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0;
   const node = new AudioWorkletNode(context, 'pcm16-writer', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [1],
     processorOptions: { chunkSamples },
   });
 
   node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
     if (!(event.data instanceof ArrayBuffer)) return;
+    // Peak from PCM itself — analyser alone can lag or under-read right after share.
+    const samples = new Int16Array(event.data);
+    let sum = 0;
+    for (let index = 0; index < samples.length; index += 1) {
+      const value = (samples[index] ?? 0) / 0x8000;
+      sum += value * value;
+    }
+    if (samples.length > 0) {
+      const rms = Math.sqrt(sum / samples.length);
+      if (rms > peakRms) peakRms = rms;
+    }
     const durationMs = (event.data.byteLength / 2 / SAMPLE_RATE) * 1000;
     handlers.onChunk(toBase64(event.data), durationMs);
   };
 
-  // Keep the graph pulling frames; mute the destination so the user does not hear loopback.
+  // Destination gain 0: user must not hear loopback; MediaElementSource requires a destination pull.
   const silent = context.createGain();
   silent.gain.value = 0;
   source.connect(inputGain);
@@ -213,19 +230,16 @@ export async function startCapture(
   node.connect(silent);
   silent.connect(context.destination);
 
-  // Do NOT stop display video tracks — that can silence Chrome's MediaStreamSource even after connect.
-  // Keep them enabled; the muted latch element prevents audible playback.
-
-  const samples = new Float32Array(analyser.fftSize);
+  const timeDomain = new Float32Array(analyser.fftSize);
   let frame = 0;
   const tick = () => {
-    analyser.getFloatTimeDomainData(samples);
+    analyser.getFloatTimeDomainData(timeDomain);
     let sum = 0;
-    for (let index = 0; index < samples.length; index += 1) {
-      const value = samples[index] ?? 0;
+    for (let index = 0; index < timeDomain.length; index += 1) {
+      const value = timeDomain[index] ?? 0;
       sum += value * value;
     }
-    const rms = Math.sqrt(sum / samples.length);
+    const rms = Math.sqrt(sum / timeDomain.length);
     if (rms > peakRms) peakRms = rms;
     handlers.onLevel(rms);
     frame = requestAnimationFrame(tick);
@@ -241,11 +255,13 @@ export async function startCapture(
     },
     suspend: async () => {
       suspendHolds += 1;
+      if (displayElement && !displayElement.paused) displayElement.pause();
       if (context.state === 'running') await context.suspend();
     },
     resume: async () => {
       suspendHolds = Math.max(0, suspendHolds - 1);
       if (suspendHolds === 0 && context.state === 'suspended') await context.resume();
+      if (suspendHolds === 0 && displayElement) await displayElement.play().catch(() => undefined);
     },
     stop: async () => {
       cancelAnimationFrame(frame);
@@ -255,8 +271,8 @@ export async function startCapture(
       node.disconnect();
       silent.disconnect();
       node.port.onmessage = null;
-      releaseLatchElement(latch);
-      latch = null;
+      releaseDisplayElement(displayElement);
+      displayElement = null;
       captureUsers = Math.max(0, captureUsers - 1);
       if (captureUsers === 0) {
         suspendHolds = 0;
