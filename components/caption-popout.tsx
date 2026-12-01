@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { DisplayMode, Segment } from '@/lib/types';
 
@@ -8,6 +9,7 @@ import type { DisplayMode, Segment } from '@/lib/types';
 const OPACITY_KEY = 'lt.captionSurfaceOpacity';
 const LEGACY_TRANSPARENCY_KEY = 'lt.captionOpacity';
 const DEFAULT_OPACITY = 70;
+const LIVE_STYLE_ID = 'caption-opacity-live';
 
 type PopoutKind = 'pip' | 'popup' | 'overlay';
 
@@ -55,6 +57,40 @@ function readOpacity(): number {
   return DEFAULT_OPACITY;
 }
 
+function opacityAlpha(opacity: number): { alpha: number; alphaText: string; background: string } {
+  const alpha = clampOpacity(opacity) / 100;
+  const alphaText = alpha.toFixed(3);
+  return {
+    alpha,
+    alphaText,
+    background: `rgba(17, 17, 17, ${alphaText})`,
+  };
+}
+
+/** Force the painted surface in this document — CSS vars alone were flaky in PiP/popup clones. */
+function writeCaptionOpacity(doc: Document, opacity: number, root?: HTMLElement | null): void {
+  const { alphaText, background } = opacityAlpha(opacity);
+  doc.documentElement.style.setProperty('--caption-surface-alpha', alphaText);
+  if (doc.body) {
+    doc.body.style.setProperty('--caption-surface-alpha', alphaText);
+    doc.body.style.background = 'transparent';
+  }
+  let tag = doc.getElementById(LIVE_STYLE_ID) as HTMLStyleElement | null;
+  if (!tag) {
+    tag = doc.createElement('style');
+    tag.id = LIVE_STYLE_ID;
+    doc.head.appendChild(tag);
+  }
+  tag.textContent = [
+    `.caption-float{background:${background}!important;--caption-surface-alpha:${alphaText}}`,
+    `.caption-overlay{--caption-surface-alpha:${alphaText}}`,
+  ].join('');
+  if (root) {
+    root.style.setProperty('--caption-surface-alpha', alphaText);
+    root.style.background = background;
+  }
+}
+
 function mountCaptionDocument(target: Window, theme: string, opacity: number): HTMLElement {
   const doc = target.document;
   doc.documentElement.lang = 'ko';
@@ -72,17 +108,14 @@ function mountCaptionDocument(target: Window, theme: string, opacity: number): H
   ].join('');
   doc.head.appendChild(base);
   doc.body.replaceChildren();
-  const alpha = (opacity / 100).toFixed(3);
-  doc.documentElement.style.setProperty('--caption-surface-alpha', alpha);
   doc.documentElement.style.background = 'transparent';
   doc.body.style.background = 'transparent';
-  doc.body.style.setProperty('--caption-surface-alpha', alpha);
   const mount = doc.createElement('div');
   mount.id = 'caption-root';
   mount.style.height = '100%';
   mount.style.background = 'transparent';
-  mount.style.setProperty('--caption-surface-alpha', alpha);
   doc.body.appendChild(mount);
+  writeCaptionOpacity(doc, opacity, null);
   return mount;
 }
 
@@ -91,6 +124,7 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
   const [kind, setKind] = useState<PopoutKind | null>(null);
   const [mount, setMount] = useState<HTMLElement | null>(null);
   const popupRef = useRef<Window | null>(null);
+  const floatRef = useRef<HTMLDivElement | null>(null);
   const open = kind !== null;
 
   useEffect(() => {
@@ -103,19 +137,17 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     doc.documentElement.dataset.theme = theme;
   }, [mount, theme]);
 
-  // Keep pop-out document + surface CSS variable in sync whenever the slider moves.
+  // Desk document + pop-out document + live float node stay in sync on every slider move.
   useEffect(() => {
-    const alpha = (opacity / 100).toFixed(3);
-    document.documentElement.style.setProperty('--caption-surface-alpha', alpha);
+    writeCaptionOpacity(document, opacity, kind === 'overlay' ? floatRef.current : null);
     const doc = mount?.ownerDocument;
-    if (doc && doc !== document) {
-      doc.documentElement.style.setProperty('--caption-surface-alpha', alpha);
-      doc.documentElement.style.background = 'transparent';
-      doc.body.style.background = 'transparent';
-      doc.body.style.setProperty('--caption-surface-alpha', alpha);
-      mount.style.setProperty('--caption-surface-alpha', alpha);
+    if (doc && doc !== document) writeCaptionOpacity(doc, opacity, floatRef.current);
+    else if (floatRef.current) {
+      const { alphaText, background } = opacityAlpha(opacity);
+      floatRef.current.style.setProperty('--caption-surface-alpha', alphaText);
+      floatRef.current.style.background = background;
     }
-  }, [mount, opacity]);
+  }, [mount, opacity, kind]);
 
   useEffect(() => () => {
     const pip = pictureInPicture();
@@ -188,10 +220,20 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     } catch {
       // Ignore storage failures. The open window still uses the current value.
     }
+    // Apply immediately so PiP/popup clones paint before the next React commit.
+    writeCaptionOpacity(document, value, kind === 'overlay' ? floatRef.current : null);
+    const doc = mount?.ownerDocument;
+    if (doc && doc !== document) writeCaptionOpacity(doc, value, floatRef.current);
+    else if (floatRef.current) {
+      const { alphaText, background } = opacityAlpha(value);
+      floatRef.current.style.setProperty('--caption-surface-alpha', alphaText);
+      floatRef.current.style.background = background;
+    }
   };
 
   const surface = (
     <CaptionSurface
+      floatRef={floatRef}
       segments={segments}
       mode={mode}
       fontSize={fontSize}
@@ -224,13 +266,22 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
         />
         <span className="caption-opacity-value tabular-nums">{opacity}%</span>
       </label>
-      {kind === 'overlay' ? createPortal(<div className="caption-overlay" style={{ ['--caption-surface-alpha' as string]: (opacity / 100).toFixed(3) }}>{surface}</div>, document.body) : null}
+      {kind === 'overlay' ? createPortal(
+        <div
+          className="caption-overlay"
+          style={{ ['--caption-surface-alpha' as string]: opacityAlpha(opacity).alphaText }}
+        >
+          {surface}
+        </div>,
+        document.body,
+      ) : null}
       {mount && kind !== 'overlay' ? createPortal(surface, mount) : null}
     </>
   );
 }
 
 function CaptionSurface({
+  floatRef,
   segments,
   mode,
   fontSize,
@@ -240,6 +291,7 @@ function CaptionSurface({
   onClose,
   onRetry,
 }: {
+  floatRef: RefObject<HTMLDivElement | null>;
   segments: Segment[];
   mode: DisplayMode;
   fontSize: number;
@@ -250,7 +302,7 @@ function CaptionSurface({
   onRetry: (segmentId: number) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const alpha = opacity / 100;
+  const { alphaText, background } = opacityAlpha(opacity);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -258,12 +310,21 @@ function CaptionSurface({
     scroller.scrollTop = scroller.scrollHeight;
   }, [segments]);
 
+  useEffect(() => {
+    const root = floatRef.current;
+    if (!root) return;
+    root.style.setProperty('--caption-surface-alpha', alphaText);
+    root.style.background = background;
+    writeCaptionOpacity(root.ownerDocument, opacity, root);
+  }, [alphaText, background, floatRef, opacity]);
+
   return (
     <div
+      ref={floatRef}
       className="caption-float"
       style={{
-        ['--caption-surface-alpha' as string]: alpha.toFixed(3),
-        background: `rgba(17, 17, 17, ${alpha})`,
+        ['--caption-surface-alpha' as string]: alphaText,
+        background,
       }}
     >
       <div className="caption-float-bar">
@@ -276,6 +337,8 @@ function CaptionSurface({
             max={100}
             step={5}
             value={opacity}
+            aria-valuemin={20}
+            aria-valuemax={100}
             aria-valuenow={opacity}
             aria-label="자막 창 불투명도"
             onChange={(event) => onOpacity(Number(event.target.value))}

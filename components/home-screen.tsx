@@ -102,7 +102,9 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const latencyTools = new URLSearchParams(search).get('latency') === '1';
   const [preferences, setPreferences] = useDeskPreferences();
   const [theme, setTheme] = useTheme();
-  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, sttModel } = preferences;
+  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, sttModel } = preferences;
+  // Speaker labels come from dual mic+system lanes after share; no Scribe diarize toggle in the UI.
+  const diarize = false;
   const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
   const sourceKind = resolveSourceKind(preferredSource, media);
   const sourceDowngraded = Boolean(media && preferredSource !== sourceKind);
@@ -446,15 +448,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               <div className="desk-toggle-row flex flex-wrap items-end gap-2">
                 <button
                   type="button"
-                  aria-pressed={diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live'}
-                  disabled={live || sourceKind === 'dual' || sttModel !== 'scribe_v3_live'}
-                  onClick={() => setPreferences({ diarize: !diarize })}
-                  className={`text-toggle ${diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live' ? 'is-on' : ''}`}
-                >
-                  화자 분리
-                </button>
-                <button
-                  type="button"
                   aria-pressed={quality}
                   onClick={() => setQuality((current) => !current)}
                   className={`text-toggle ${quality ? 'is-on' : ''}`}
@@ -465,7 +458,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
             </div>
           </div>
           {sttModel === 'scribe_v2_realtime' && (
-            <p className="mt-2 text-xs leading-5 text-muted">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
+            <p className="mt-2 text-xs leading-5 text-muted">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측은 Scribe v3 Live만 됩니다.</p>
           )}
           {sourceDowngraded && (
             <p className="mt-2 text-xs leading-5 text-record">
@@ -500,9 +493,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               </label>
             </div>
           </details>
-          {sourceKind !== 'dual' && diarize ? (
-            <p className="mt-2 text-xs text-muted">한 입력에서 화자를 나눠 확정 자막에 붙입니다. 배경음 필터와는 함께 쓰지 않습니다.</p>
-          ) : null}
         </div>
       </details>
       <div className="desk-view-bar">

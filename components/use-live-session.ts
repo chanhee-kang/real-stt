@@ -857,7 +857,8 @@ export function useLiveSession(options: LiveSessionOptions) {
     const epoch = noteEpochRef.current;
     const cancelled = () => epoch !== noteEpochRef.current;
     const fileMode = settings.sourceKind === 'file';
-    const singleDiarize = settings.sttModel === 'scribe_v2_realtime' ? false : settings.diarize;
+    // Dual mic+system lanes label 나/상대 after share; Scribe diarize stays off (no UI toggle).
+    const singleDiarize = false;
     type LanePlan = Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>;
     let plans: LanePlan[] = [];
 

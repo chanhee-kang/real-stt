@@ -26,7 +26,7 @@ const DEFAULTS: DeskPreferences = {
   targetLang: 'ko',
   displayMode: 'both',
   fontSize: 16,
-  diarize: true,
+  diarize: false,
   sttModel: 'scribe_v3_live',
 };
 

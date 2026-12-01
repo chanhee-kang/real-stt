@@ -905,7 +905,9 @@ select.underline-control {
   }
 
   .desk-bar-opacity {
-    display: none;
+    /* Keep reachable on phone — previously display:none hid the only desk opacity control. */
+    gap: 0.25rem;
+    font-size: 0.6875rem;
   }
 
   .status-banner {
