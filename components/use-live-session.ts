@@ -856,7 +856,6 @@ export function useLiveSession(options: LiveSessionOptions) {
     setPhase('starting');
     const epoch = noteEpochRef.current;
     const cancelled = () => epoch !== noteEpochRef.current;
-    const dual = settings.sourceKind === 'dual';
     const fileMode = settings.sourceKind === 'file';
     const singleDiarize = settings.sttModel === 'scribe_v2_realtime' ? false : settings.diarize;
     type LanePlan = Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>;
@@ -910,12 +909,12 @@ export function useLiveSession(options: LiveSessionOptions) {
               await ensureAudioContextRunning();
               const displayInfo = consumeDisplayCaptureInfo();
               if (displayInfo?.fellBackToTab) {
-                setNotice('시스템 오디오 대신 탭 오디오로 연결했습니다. 공유 창에서 소리가 나는 탭 + ‘탭 오디오 공유’를 확인하세요.');
-              } else if (settings.sourceKind === 'mic') {
+                setNotice('시스템 오디오 대신 탭 오디오로 연결했습니다. 내 마이크(나)와 공유 재생음(상대)을 함께 듣습니다.');
+              } else {
                 setNotice(
                   prompted.surface === 'tab'
-                    ? '화면 공유(탭 오디오)로 재생음을 듣습니다. 공유를 끄면 마이크로 전환하려면 녹음을 다시 시작하세요.'
-                    : '화면 공유(시스템 오디오)로 재생음을 듣습니다. 공유를 끄면 마이크로 전환하려면 녹음을 다시 시작하세요.',
+                    ? '탭 오디오(상대)와 마이크(나)를 함께 듣습니다. 공유만으로는 내 목소리가 들어가지 않습니다.'
+                    : '시스템 오디오(상대)와 마이크(나)를 함께 듣습니다. 공유만으로는 내 목소리가 들어가지 않습니다.',
                 );
               }
             } else {
@@ -941,28 +940,20 @@ export function useLiveSession(options: LiveSessionOptions) {
         }
 
         if (displayStream && displaySurface) {
-          if (dual) {
-            plans = [
-              { role: 'other', sourceKind: displaySurface, fixedSpeaker: '상대', diarize: false },
-              { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
-            ];
-            opened.push(displayStream);
-            const mic = await getMicrophoneStream(settings.deviceId || undefined);
-            if (cancelled()) {
-              mic.getTracks().forEach((track) => track.stop());
-              abandon();
-              return;
-            }
-            opened.push(mic);
-          } else {
-            plans = [{
-              role: 'single',
-              sourceKind: displaySurface,
-              fixedSpeaker: null,
-              diarize: singleDiarize,
-            }];
-            opened.push(displayStream);
+          // RST-37: share success must keep a mic lane. System/tab loopback has no local mic,
+          // so always-share used to replace mic with display-only and drop the user's voice.
+          plans = [
+            { role: 'other', sourceKind: displaySurface, fixedSpeaker: '상대', diarize: false },
+            { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
+          ];
+          opened.push(displayStream);
+          const mic = await getMicrophoneStream(settings.deviceId || undefined);
+          if (cancelled()) {
+            mic.getTracks().forEach((track) => track.stop());
+            abandon();
+            return;
           }
+          opened.push(mic);
         } else {
           if (micFallbackNotice) setNotice(micFallbackNotice);
           plans = [{

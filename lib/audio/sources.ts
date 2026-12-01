@@ -496,15 +496,15 @@ export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null
     if (media && !media.tabAudio && !media.systemAudio) {
       return `${media.displayNote} 마이크는 브라우저 잡음 억제와 Scribe 배경음 필터를 켭니다.`;
     }
-    return `${shareHint} 마이크 구간은 잡음 억제·배경음 필터를 쓰고, 시스템/탭 공유음에는 적용하지 않습니다.`;
+    return `${shareHint} 공유에 성공하면 마이크(나)와 재생음(상대)을 함께 듣습니다.`;
   }
   if (kind === 'tab') {
     if (media && !media.tabAudio) return media.displayNote;
-    return `${shareHint} 소리가 나는 Chrome 탭 + ‘탭 오디오 공유’를 켜세요.`;
+    return `${shareHint} 소리가 나는 Chrome 탭 + ‘탭 오디오 공유’를 켜세요. 마이크(나)도 함께 연결됩니다.`;
   }
   if (kind === 'system') {
     if (media && !media.systemAudio && !media.tabAudio) return media.platformNote || media.displayNote;
-    return `${shareHint} Windows Chrome/Edge는 ‘전체 화면’ + ‘시스템 오디오 공유’를 권장합니다.`;
+    return `${shareHint} Windows Chrome/Edge는 ‘전체 화면’ + ‘시스템 오디오 공유’를 권장합니다. 마이크(나)도 함께 연결됩니다.`;
   }
   if (kind === 'dual') {
     if (media && !media.systemAudio && !media.tabAudio) return media.platformNote || media.displayNote;
