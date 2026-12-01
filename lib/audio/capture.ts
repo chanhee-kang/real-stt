@@ -29,8 +29,8 @@ function audioContextConstructor(): AudioContextConstructor | null {
 }
 
 function createAudioContext(Ctor: AudioContextConstructor): AudioContext {
-  // Use the hardware / default rate. Forcing 16000 breaks Chromium MediaStreamSource for
-  // getDisplayMedia audio on Windows; pcm16-writer already resamples to 16 kHz for Scribe.
+  // Default hardware rate — forcing 16000 breaks Chromium getDisplayMedia → MediaStreamSource.
+  // pcm16-writer resamples to 16 kHz for Scribe.
   return new Ctor();
 }
 
@@ -116,38 +116,42 @@ function toBase64(buffer: ArrayBuffer): string {
 }
 
 /**
- * Play the display MediaStream on a hidden element. Do NOT set element.muted — that can
- * zero MediaElementSource output. Volume stays audible to the graph; we mute at destination.
+ * Keep display capture alive without speaker output. Always muted + volume 0.
+ * STT audio comes from createMediaStreamSource(stream), not from this element.
  */
-async function playDisplayElement(stream: MediaStream): Promise<HTMLVideoElement> {
+async function latchMutedDisplayElement(stream: MediaStream): Promise<HTMLVideoElement | null> {
+  if (typeof document === 'undefined') return null;
+  if (stream.getVideoTracks().length === 0) return null;
   const video = document.createElement('video');
   video.setAttribute('playsinline', 'true');
   video.setAttribute('aria-hidden', 'true');
   video.playsInline = true;
   video.autoplay = true;
-  video.muted = false;
-  video.defaultMuted = false;
-  video.volume = 1;
-  video.width = 2;
-  video.height = 2;
-  video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:-9999px;bottom:0;';
+  // Hard silence at the element — never unmuted, never volume > 0.
+  video.muted = true;
+  video.defaultMuted = true;
+  video.volume = 0;
+  video.width = 1;
+  video.height = 1;
+  video.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;bottom:0;';
   video.srcObject = stream;
   document.body.appendChild(video);
-  // Ensure tracks are enabled before play (picker can return muted-by-default tracks).
   stream.getAudioTracks().forEach((track) => {
     if (!track.enabled) track.enabled = true;
   });
   try {
     await video.play();
   } catch {
-    // Retry once after a short beat — share picker often steals focus.
-    await new Promise<void>((resolve) => { window.setTimeout(resolve, 100); });
+    await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
     await video.play().catch(() => undefined);
   }
+  // Re-assert silence after play() — some browsers flip muted during autoplay policy handling.
+  video.muted = true;
+  video.volume = 0;
   return video;
 }
 
-function releaseDisplayElement(element: HTMLMediaElement | null): void {
+function releaseLatchElement(element: HTMLMediaElement | null): void {
   if (!element) return;
   try {
     element.pause();
@@ -171,27 +175,20 @@ export async function startCapture(
   }
   captureUsers += 1;
   const isDisplay = Boolean(options?.displayAudio || stream.getVideoTracks().length > 0);
-  let displayElement: HTMLVideoElement | null = null;
+  let latch: HTMLVideoElement | null = null;
   try {
     await ensureWorklet(context);
-    if (isDisplay) displayElement = await playDisplayElement(stream);
   } catch (error) {
-    releaseDisplayElement(displayElement);
     captureUsers = Math.max(0, captureUsers - 1);
     throw error;
   }
 
   let chunkSamples = options?.chunkSamples ?? 1600;
   let peakRms = 0;
-  // Display audio: MediaElementSource is reliable on Windows Chrome.
-  // Mic: MediaStreamSource (no element).
-  let source: AudioNode;
-  if (isDisplay && displayElement) {
-    source = context.createMediaElementSource(displayElement);
-  } else {
-    source = context.createMediaStreamSource(stream);
-  }
 
+  // Listen-only path: MediaStreamSource → worklet. Never MediaElementSource (that echoed speakers
+  // when the element played unmuted in e6491f1). Default-rate context keeps Win Chrome display audio alive.
+  const source = context.createMediaStreamSource(stream);
   const inputGain = context.createGain();
   inputGain.gain.value = Math.max(0.5, Math.min(3, options?.playbackGain ?? 1));
   const analyser = context.createAnalyser();
@@ -206,7 +203,6 @@ export async function startCapture(
 
   node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
     if (!(event.data instanceof ArrayBuffer)) return;
-    // Peak from PCM itself — analyser alone can lag or under-read right after share.
     const samples = new Int16Array(event.data);
     let sum = 0;
     for (let index = 0; index < samples.length; index += 1) {
@@ -221,14 +217,17 @@ export async function startCapture(
     handlers.onChunk(toBase64(event.data), durationMs);
   };
 
-  // Destination gain 0: user must not hear loopback; MediaElementSource requires a destination pull.
-  const silent = context.createGain();
-  silent.gain.value = 0;
+  // Pull the graph without routing to speakers (no context.destination).
+  const sink = context.createMediaStreamDestination();
   source.connect(inputGain);
   inputGain.connect(analyser);
   analyser.connect(node);
-  node.connect(silent);
-  silent.connect(context.destination);
+  node.connect(sink);
+
+  // Optional muted latch after the graph is live — keeps Chrome capture warm, zero speaker output.
+  if (isDisplay) {
+    latch = await latchMutedDisplayElement(stream);
+  }
 
   const timeDomain = new Float32Array(analyser.fftSize);
   let frame = 0;
@@ -255,13 +254,17 @@ export async function startCapture(
     },
     suspend: async () => {
       suspendHolds += 1;
-      if (displayElement && !displayElement.paused) displayElement.pause();
+      if (latch && !latch.paused) latch.pause();
       if (context.state === 'running') await context.suspend();
     },
     resume: async () => {
       suspendHolds = Math.max(0, suspendHolds - 1);
       if (suspendHolds === 0 && context.state === 'suspended') await context.resume();
-      if (suspendHolds === 0 && displayElement) await displayElement.play().catch(() => undefined);
+      if (suspendHolds === 0 && latch) {
+        latch.muted = true;
+        latch.volume = 0;
+        await latch.play().catch(() => undefined);
+      }
     },
     stop: async () => {
       cancelAnimationFrame(frame);
@@ -269,10 +272,14 @@ export async function startCapture(
       inputGain.disconnect();
       analyser.disconnect();
       node.disconnect();
-      silent.disconnect();
+      try {
+        sink.disconnect();
+      } catch {
+        // MediaStreamDestination may not implement disconnect the same way on all engines.
+      }
       node.port.onmessage = null;
-      releaseDisplayElement(displayElement);
-      displayElement = null;
+      releaseLatchElement(latch);
+      latch = null;
       captureUsers = Math.max(0, captureUsers - 1);
       if (captureUsers === 0) {
         suspendHolds = 0;
