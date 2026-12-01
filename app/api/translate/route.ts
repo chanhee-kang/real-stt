@@ -22,9 +22,9 @@ const bodySchema = z.object({
   sourceLang: z.string().max(16).optional(),
   targetLang: z.string().trim().min(2).max(16),
   context: z.array(z.object({
-    source: z.string().max(8000),
-    translation: z.string().max(8000).optional(),
-  })).max(5),
+    source: z.string().max(4000),
+    translation: z.string().max(4000).optional(),
+  })).max(2),
   quality: z.boolean().optional().default(false),
   style: z.enum(['da', 'yo']).optional().default('da'),
 });
@@ -41,8 +41,8 @@ type CaptionPump = {
 };
 
 const MISSING_KEY = 'ANTHROPIC_API_KEY가 없습니다. Vercel 환경 변수에 이 이름을 넣고 다시 배포하세요.';
-const LOOKUP_BUDGET_MS = 250;
-const RATE_LIMIT_BUDGET_MS = 250;
+const LOOKUP_BUDGET_MS = 150;
+const RATE_LIMIT_BUDGET_MS = 100;
 const encoder = new TextEncoder();
 
 type GlossaryRow = { src: string; tgt: string };
@@ -250,45 +250,58 @@ export async function POST(request: Request) {
     if (body.text.length <= 2) throw new HttpError(400, '번역할 문장이 너무 짧습니다.', 'bad_request');
     const sessionId = assertUuid(body.sessionId, 'sessionId');
 
-    // Never block caption streaming on a slow DATABASE_URL / ensureSchema path.
-    const rateLimit = softRateLimit(user.id);
-    const ownership = optionalRows<{ user_id: string }>(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
+    // Soft side work only — never await DB / rate-limit before Claude + SSE headers.
+    void softRateLimit(user.id);
     void loadGlossary().catch(() => undefined);
-    const [owned] = await Promise.all([ownership, rateLimit]);
-    if (owned[0] && owned[0].user_id !== user.id) {
-      throw new HttpError(404, '세션을 찾지 못했습니다.', 'not_found');
-    }
+    const ownership = optionalRows<{ user_id: string }>(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
 
     const anthropic = new Anthropic({ apiKey });
     const quality = body.quality ?? false;
-    const requestBody: TranslateBody = { ...body, quality, style: body.style ?? 'da', context: body.context.slice(-1) };
+    const requestBody: TranslateBody = {
+      ...body,
+      quality,
+      style: body.style ?? 'da',
+      context: body.context.slice(-1),
+    };
     const requested = quality ? qualityModel() : realtimeModel();
     const fallback = quality ? FALLBACK_QUALITY_MODEL : FALLBACK_REALTIME_MODEL;
     const glossary = cachedGlossary();
     const pump = createPump();
     let activeStream: MessageStream | null = null;
+    let forbidden = false;
 
-    const boot = openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal, pump)
-      .then((opened) => {
-        if (!opened) return null;
-        activeStream = opened.stream;
-        void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
-          const detail = error instanceof Error ? error.message : 'usage';
-          console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
-        });
-        void opened.stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
-          const usage = finalMessage.usage;
-          console.info('translate.usage', {
-            model: opened.model,
-            segmentId: body.segmentId,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
-          });
-        }).catch(() => {});
-        return opened.stream;
+    // Kick Haiku immediately; ownership is checked in parallel and aborts if mismatched.
+    const caption = openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal, pump);
+    void ownership.then((owned) => {
+      if (!owned[0] || owned[0].user_id === user.id) return;
+      forbidden = true;
+      if (activeStream) abortStream(activeStream);
+    });
+
+    const boot = caption.then((opened) => {
+      if (forbidden) {
+        if (opened) abortStream(opened.stream);
+        throw new HttpError(404, '세션을 찾지 못했습니다.', 'not_found');
+      }
+      if (!opened) return null;
+      activeStream = opened.stream;
+      void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : 'usage';
+        console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
       });
+      void opened.stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
+        const usage = finalMessage.usage;
+        console.info('translate.usage', {
+          model: opened.model,
+          segmentId: body.segmentId,
+          input_tokens: usage.input_tokens,
+          output_tokens: usage.output_tokens,
+          cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
+          cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+        });
+      }).catch(() => {});
+      return opened.stream;
+    });
 
     request.signal.addEventListener('abort', () => {
       if (activeStream) abortStream(activeStream);
@@ -362,22 +375,26 @@ function openStream(
   glossary: { src: string; tgt: string }[],
   quality: boolean,
 ): MessageStream {
+  const glossaryText = renderGlossary(glossary);
+  const system: Anthropic.TextBlockParam[] = [
+    {
+      type: 'text',
+      text: renderSystemPrompt(body.targetLang, body.style ?? 'da'),
+      cache_control: { type: 'ephemeral' },
+    },
+  ];
+  if (glossaryText) {
+    system.push({
+      type: 'text',
+      text: glossaryText,
+      cache_control: { type: 'ephemeral' },
+    });
+  }
   return anthropic.messages.stream({
     model,
-    max_tokens: quality ? 1024 : 384,
+    max_tokens: quality ? 768 : 256,
     ...(usesAdaptiveThinking(model) ? { output_config: { effort: 'low' as const } } : {}),
-    system: [
-      {
-        type: 'text',
-        text: renderSystemPrompt(body.targetLang, body.style ?? 'da'),
-        cache_control: { type: 'ephemeral' },
-      },
-      {
-        type: 'text',
-        text: renderGlossary(glossary),
-        cache_control: { type: 'ephemeral' },
-      },
-    ],
+    system,
     messages: [{
       role: 'user',
       content: renderUserTurn({

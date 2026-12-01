@@ -96,11 +96,12 @@ export const MAX_CHUNK_MS = 250;
 export const MIN_CHUNK_MS = 50;
 /** Backup silence commit under turn_prediction; short enough for captions, long enough to avoid mid-clause chops. */
 export const DEFAULT_VAD_SECONDS = 0.8;
-export const TRANSLATE_CONCURRENCY = 4;
+export const TRANSLATE_CONCURRENCY = 8;
+/** Prior captions fed to Claude; 1 keeps deixis without bloating TTFT. */
 export const CONTEXT_PAIRS = 1;
-export const QUEUE_DOWNGRADE_DEPTH = 5;
+export const QUEUE_DOWNGRADE_DEPTH = 6;
 /** Client budget for the first SSE delta after /api/translate headers arrive. */
-export const FIRST_TOKEN_TIMEOUT_MS = 12_000;
-export const TRANSLATE_RATE_LIMIT = 120;
+export const FIRST_TOKEN_TIMEOUT_MS = 10_000;
+export const TRANSLATE_RATE_LIMIT = 180;
 export const STT_TOKEN_RATE_LIMIT = 10;
 export const SAMPLE_RATE = 16_000;
