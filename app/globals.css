@@ -423,6 +423,12 @@ select.underline-control {
   accent-color: var(--color-primary);
 }
 
+.caption-opacity-value {
+  min-width: 2.25rem;
+  color: inherit;
+  font-size: 0.7rem;
+}
+
 .desk-title {
   overflow: hidden;
   font-size: 1.25rem;
@@ -522,6 +528,7 @@ select.underline-control {
   overflow: hidden;
   border-radius: 1rem;
   box-shadow: var(--shadow-2);
+  background: transparent;
 }
 
 .caption-float {
@@ -531,6 +538,7 @@ select.underline-control {
   flex-direction: column;
   color: #fff;
   padding: 0.75rem 1rem 0.85rem;
+  background: rgb(17 17 17 / var(--caption-surface-alpha, 0.7));
 }
 
 .caption-float-bar {

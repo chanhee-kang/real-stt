@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { DisplayMode, Segment } from '@/lib/types';
 
-const OPACITY_KEY = 'lt.captionOpacity';
-const DEFAULT_TRANSPARENCY = 30;
+/** Background opacity 20–100 (higher = more opaque). Legacy key stored transparency 0–80. */
+const OPACITY_KEY = 'lt.captionSurfaceOpacity';
+const LEGACY_TRANSPARENCY_KEY = 'lt.captionOpacity';
+const DEFAULT_OPACITY = 70;
 
 type PopoutKind = 'pip' | 'popup' | 'overlay';
 
@@ -31,17 +33,29 @@ function pictureInPicture(): PictureInPictureController | null {
   return controller ?? null;
 }
 
-function readTransparency(): number {
+function clampOpacity(value: number): number {
+  return Math.min(100, Math.max(20, Math.round(value)));
+}
+
+function readOpacity(): number {
   try {
-    const stored = Number(localStorage.getItem(OPACITY_KEY));
-    if (Number.isFinite(stored)) return Math.min(80, Math.max(0, stored));
+    const modern = localStorage.getItem(OPACITY_KEY);
+    if (modern != null) {
+      const stored = Number(modern);
+      if (Number.isFinite(stored)) return clampOpacity(stored);
+    }
+    const legacy = localStorage.getItem(LEGACY_TRANSPARENCY_KEY);
+    if (legacy != null) {
+      const transparency = Number(legacy);
+      if (Number.isFinite(transparency)) return clampOpacity(100 - Math.min(80, Math.max(0, transparency)));
+    }
   } catch {
     // Private mode can block localStorage. The slider still works for this visit.
   }
-  return DEFAULT_TRANSPARENCY;
+  return DEFAULT_OPACITY;
 }
 
-function mountCaptionDocument(target: Window, theme: string): HTMLElement {
+function mountCaptionDocument(target: Window, theme: string, opacity: number): HTMLElement {
   const doc = target.document;
   doc.documentElement.lang = 'ko';
   doc.documentElement.dataset.theme = theme;
@@ -51,25 +65,36 @@ function mountCaptionDocument(target: Window, theme: string): HTMLElement {
     doc.head.appendChild(node.cloneNode(true));
   });
   const base = doc.createElement('style');
-  base.textContent = 'html,body{margin:0;height:100%;background:transparent;color-scheme:dark}body{overflow:hidden}';
+  base.textContent = [
+    'html,body{margin:0;height:100%;background:transparent!important;color-scheme:dark}',
+    'body{overflow:hidden}',
+    '#caption-root{height:100%;background:transparent}',
+  ].join('');
   doc.head.appendChild(base);
   doc.body.replaceChildren();
+  const alpha = (opacity / 100).toFixed(3);
+  doc.documentElement.style.setProperty('--caption-surface-alpha', alpha);
+  doc.documentElement.style.background = 'transparent';
+  doc.body.style.background = 'transparent';
+  doc.body.style.setProperty('--caption-surface-alpha', alpha);
   const mount = doc.createElement('div');
   mount.id = 'caption-root';
   mount.style.height = '100%';
+  mount.style.background = 'transparent';
+  mount.style.setProperty('--caption-surface-alpha', alpha);
   doc.body.appendChild(mount);
   return mount;
 }
 
 export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: CaptionPopoutProps) {
-  const [transparency, setTransparency] = useState(DEFAULT_TRANSPARENCY);
+  const [opacity, setOpacity] = useState(DEFAULT_OPACITY);
   const [kind, setKind] = useState<PopoutKind | null>(null);
   const [mount, setMount] = useState<HTMLElement | null>(null);
   const popupRef = useRef<Window | null>(null);
   const open = kind !== null;
 
   useEffect(() => {
-    setTransparency(readTransparency());
+    setOpacity(readOpacity());
   }, []);
 
   useEffect(() => {
@@ -78,13 +103,19 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     doc.documentElement.dataset.theme = theme;
   }, [mount, theme]);
 
+  // Keep pop-out document + surface CSS variable in sync whenever the slider moves.
   useEffect(() => {
+    const alpha = (opacity / 100).toFixed(3);
+    document.documentElement.style.setProperty('--caption-surface-alpha', alpha);
     const doc = mount?.ownerDocument;
-    if (!doc || doc === document) return;
-    const alpha = 1 - transparency / 100;
-    doc.documentElement.style.background = `rgba(17, 17, 17, ${alpha})`;
-    doc.body.style.background = `rgba(17, 17, 17, ${alpha})`;
-  }, [mount, transparency]);
+    if (doc && doc !== document) {
+      doc.documentElement.style.setProperty('--caption-surface-alpha', alpha);
+      doc.documentElement.style.background = 'transparent';
+      doc.body.style.background = 'transparent';
+      doc.body.style.setProperty('--caption-surface-alpha', alpha);
+      mount.style.setProperty('--caption-surface-alpha', alpha);
+    }
+  }, [mount, opacity]);
 
   useEffect(() => () => {
     const pip = pictureInPicture();
@@ -102,6 +133,7 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
   };
 
   const openPopout = async () => {
+    const currentOpacity = opacity;
     const pip = pictureInPicture();
     if (pip) {
       try {
@@ -110,7 +142,7 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
           height: 320,
           disallowReturnToOpener: true,
         });
-        const node = mountCaptionDocument(pipWindow, theme);
+        const node = mountCaptionDocument(pipWindow, theme, currentOpacity);
         pipWindow.addEventListener('pagehide', () => {
           setMount(null);
           setKind(null);
@@ -128,7 +160,7 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
       setKind('overlay');
       return;
     }
-    const node = mountCaptionDocument(popup, theme);
+    const node = mountCaptionDocument(popup, theme, currentOpacity);
     popupRef.current = popup;
     popup.addEventListener('pagehide', () => {
       popupRef.current = null;
@@ -147,11 +179,12 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     void openPopout();
   };
 
-  const onTransparency = (next: number) => {
-    const value = Math.min(80, Math.max(0, next));
-    setTransparency(value);
+  const onOpacity = (next: number) => {
+    const value = clampOpacity(next);
+    setOpacity(value);
     try {
       localStorage.setItem(OPACITY_KEY, String(value));
+      localStorage.removeItem(LEGACY_TRANSPARENCY_KEY);
     } catch {
       // Ignore storage failures. The open window still uses the current value.
     }
@@ -162,9 +195,9 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
       segments={segments}
       mode={mode}
       fontSize={fontSize}
-      transparency={transparency}
+      opacity={opacity}
       kind={kind}
-      onTransparency={onTransparency}
+      onOpacity={onOpacity}
       onClose={closePopout}
       onRetry={onRetry}
     />
@@ -176,21 +209,22 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
         {open ? '자막 창 닫기' : '자막 창'}
       </button>
       <label className="caption-opacity desk-bar-opacity">
-        투명도
+        불투명도
         <input
           type="range"
-          min={0}
-          max={80}
+          min={20}
+          max={100}
           step={5}
-          value={transparency}
-          aria-valuemin={0}
-          aria-valuemax={80}
-          aria-valuenow={transparency}
-          aria-label="자막 창 투명도"
-          onChange={(event) => onTransparency(Number(event.target.value))}
+          value={opacity}
+          aria-valuemin={20}
+          aria-valuemax={100}
+          aria-valuenow={opacity}
+          aria-label="자막 창 불투명도"
+          onChange={(event) => onOpacity(Number(event.target.value))}
         />
+        <span className="caption-opacity-value tabular-nums">{opacity}%</span>
       </label>
-      {kind === 'overlay' ? createPortal(<div className="caption-overlay">{surface}</div>, document.body) : null}
+      {kind === 'overlay' ? createPortal(<div className="caption-overlay" style={{ ['--caption-surface-alpha' as string]: (opacity / 100).toFixed(3) }}>{surface}</div>, document.body) : null}
       {mount && kind !== 'overlay' ? createPortal(surface, mount) : null}
     </>
   );
@@ -200,23 +234,23 @@ function CaptionSurface({
   segments,
   mode,
   fontSize,
-  transparency,
+  opacity,
   kind,
-  onTransparency,
+  onOpacity,
   onClose,
   onRetry,
 }: {
   segments: Segment[];
   mode: DisplayMode;
   fontSize: number;
-  transparency: number;
+  opacity: number;
   kind: PopoutKind | null;
-  onTransparency: (value: number) => void;
+  onOpacity: (value: number) => void;
   onClose: () => void;
   onRetry: (segmentId: number) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const alpha = 1 - transparency / 100;
+  const alpha = opacity / 100;
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -225,20 +259,28 @@ function CaptionSurface({
   }, [segments]);
 
   return (
-    <div className="caption-float" style={{ background: `rgba(17, 17, 17, ${alpha})` }}>
+    <div
+      className="caption-float"
+      style={{
+        ['--caption-surface-alpha' as string]: alpha.toFixed(3),
+        background: `rgba(17, 17, 17, ${alpha})`,
+      }}
+    >
       <div className="caption-float-bar">
         <strong>실시간 자막</strong>
         <label className="caption-opacity is-on-dark">
-          투명도
+          불투명도
           <input
             type="range"
-            min={0}
-            max={80}
+            min={20}
+            max={100}
             step={5}
-            value={transparency}
-            aria-label="자막 창 투명도"
-            onChange={(event) => onTransparency(Number(event.target.value))}
+            value={opacity}
+            aria-valuenow={opacity}
+            aria-label="자막 창 불투명도"
+            onChange={(event) => onOpacity(Number(event.target.value))}
           />
+          <span className="caption-opacity-value tabular-nums">{opacity}%</span>
         </label>
         <button type="button" className="caption-float-close" onClick={onClose}>닫기</button>
       </div>
