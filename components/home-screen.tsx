@@ -16,7 +16,7 @@ import { downloadText } from '@/lib/export/download';
 import { toSrt } from '@/lib/export/srt';
 import { toTxt, type TxtVariant } from '@/lib/export/txt';
 import { useSegmentStore } from '@/lib/store/segments';
-import type { CaptionStyle, DisplayMode, LiveSettings, SourceKind } from '@/lib/types';
+import { STT_MODELS, type CaptionStyle, type DisplayMode, type LiveSettings, type SourceKind, type SttModelId } from '@/lib/types';
 import {
   DEFAULT_CHUNK_MS,
   DEFAULT_VAD_SECONDS,
@@ -102,7 +102,8 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const latencyTools = new URLSearchParams(search).get('latency') === '1';
   const [preferences, setPreferences] = useDeskPreferences();
   const [theme, setTheme] = useTheme();
-  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, captionDirection } = preferences;
+  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, captionDirection, sttModel, outputMode } = preferences;
+  const voiceOutput = outputMode === 'voice';
   const englishCaptions = captionDirection === 'ko-en';
   const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
   const sourceKind = sourceAllowed(preferredSource, media) ? preferredSource : 'mic';
@@ -121,7 +122,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const settingsRef = useRef<LiveSettings>({
-    sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize,
+    sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize, sttModel, outputMode,
   });
   const signedInRef = useRef(false);
   const segments = useSegmentStore((state) => state.segments);
@@ -171,10 +172,10 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
 
   useEffect(() => {
     settingsRef.current = {
-      sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize,
+      sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize, sttModel, outputMode,
     };
     signedInRef.current = Boolean(email);
-  }, [sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize, email]);
+  }, [sourceKind, deviceId, sourceLang, targetLang, quality, style, chunkMs, vadSeconds, diarize, sttModel, outputMode, email]);
 
   useEffect(() => {
     const load = async () => {
@@ -403,11 +404,42 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
           </label>
           <label className="field">
             문체
-            <select className="underline-control" value={style} onChange={(event) => setStyle(event.target.value as CaptionStyle)}>
+            <select className="underline-control" value={style} disabled={voiceOutput} onChange={(event) => setStyle(event.target.value as CaptionStyle)}>
               <option value="da">합니다체 (~다)</option>
               <option value="yo">해요체 (~요)</option>
             </select>
           </label>
+          <label className="field">
+            인식 모델
+            <select
+              className="underline-control"
+              value={sttModel}
+              disabled={live || voiceOutput}
+              onChange={(event) => setPreferences({ sttModel: event.target.value as SttModelId })}
+            >
+              {STT_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+            </select>
+          </label>
+          <div className="flex items-end gap-3">
+            <button
+              type="button"
+              aria-pressed={!voiceOutput}
+              disabled={live}
+              onClick={() => setPreferences({ outputMode: 'text' })}
+              className={`text-toggle ${voiceOutput ? '' : 'is-on'}`}
+            >
+              자막
+            </button>
+            <button
+              type="button"
+              aria-pressed={voiceOutput}
+              disabled={live}
+              onClick={() => setPreferences({ outputMode: 'voice' })}
+              className={`text-toggle ${voiceOutput ? 'is-on' : ''}`}
+            >
+              음성 번역
+            </button>
+          </div>
           <div className="flex items-end gap-3">
             <button
               type="button"
@@ -420,16 +452,17 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
             </button>
             <button
               type="button"
-              aria-pressed={diarize && sourceKind !== 'dual'}
-              disabled={live || sourceKind === 'dual'}
+              aria-pressed={diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live' && !voiceOutput}
+              disabled={live || sourceKind === 'dual' || sttModel !== 'scribe_v3_live' || voiceOutput}
               onClick={() => setPreferences({ diarize: !diarize })}
-              className={`text-toggle ${diarize && sourceKind !== 'dual' ? 'is-on' : ''}`}
+              className={`text-toggle ${diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live' && !voiceOutput ? 'is-on' : ''}`}
             >
               화자 분리
             </button>
             <button
               type="button"
               aria-pressed={quality}
+              disabled={voiceOutput}
               onClick={() => setQuality((current) => !current)}
               className={`text-toggle ${quality ? 'is-on' : ''}`}
             >
@@ -440,6 +473,12 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
       </div>
       {englishCaptions && (
         <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">한국어를 말하면 영어 자막이 나옵니다. 원문 언어는 한국어로 고정됩니다.</p>
+      )}
+      {sttModel === 'scribe_v2_realtime' && !voiceOutput && (
+        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
+      )}
+      {voiceOutput && (
+        <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">음성 번역은 번역된 목소리를 바로 재생합니다. ElevenLabs 실시간 음성 번역은 Enterprise 워크스페이스만 지원하고, 단일 사용 토큰이 없어 서버 웹소켓 중계가 필요합니다. Vercel 서버리스에서는 연결이 유지되지 않습니다.</p>
       )}
       {media?.displayNote && (
         <p className="mt-2 px-4 text-xs leading-5 text-muted md:px-8 lg:px-14">{media.displayNote}</p>

@@ -36,6 +36,19 @@ export type ContextPair = {
   translation?: string;
 };
 
+export type SttModelId = 'scribe_v3_live' | 'scribe_v2_realtime';
+
+export type OutputMode = 'text' | 'voice';
+
+export const STT_MODELS: { id: SttModelId; label: string }[] = [
+  { id: 'scribe_v3_live', label: 'Scribe v3 Live' },
+  { id: 'scribe_v2_realtime', label: 'Scribe v2 Realtime' },
+];
+
+export function isSttModelId(value: unknown): value is SttModelId {
+  return value === 'scribe_v3_live' || value === 'scribe_v2_realtime';
+}
+
 export type LiveSettings = {
   sourceKind: SourceKind;
   deviceId: string;
@@ -46,6 +59,8 @@ export type LiveSettings = {
   chunkMs: number;
   vadSeconds: number;
   diarize: boolean;
+  sttModel: SttModelId;
+  outputMode: OutputMode;
 };
 
 export type GuideKind = 'tab' | 'system' | 'browser';

@@ -74,14 +74,14 @@ const NO_RETRY = new Set([
   'input_error',
 ]);
 
-export function limitKeyterms(terms: string[]): string[] {
+export function limitKeyterms(terms: string[], maxTerms = 100): string[] {
   const limited: string[] = [];
   let used = 0;
   for (const term of terms) {
     const cleaned = term.trim();
     if (!cleaned) continue;
     const next = used + cleaned.length + (limited.length > 0 ? 1 : 0);
-    if (limited.length >= 100 || next > 1000) break;
+    if (limited.length >= maxTerms || next > 1000) break;
     limited.push(cleaned);
     used = next;
   }
@@ -97,24 +97,25 @@ export function buildScribeUrl(input: {
   filterBackgroundAudio: boolean;
   diarize: boolean;
 }): string {
+  const liveModel = input.modelId === 'scribe_v3_live';
   const params = new URLSearchParams();
-  params.set('model_id', input.modelId);
+  params.set('model_id', liveModel ? 'scribe_v3_live' : 'scribe_v2_realtime');
   params.set('token', input.token);
   params.set('audio_format', 'pcm_16000');
-  params.set('commit_strategy', input.modelId === 'scribe_v3_live' ? 'turn_prediction' : 'vad');
+  params.set('commit_strategy', liveModel ? 'turn_prediction' : 'vad');
   params.set('vad_silence_threshold_secs', String(input.vadSilenceThresholdSecs));
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
-  params.set('diarize', input.diarize ? 'true' : 'false');
-  params.set('multilang_mode', 'false');
+  params.set('diarize', liveModel && input.diarize ? 'true' : 'false');
+  if (liveModel) params.set('multilang_mode', 'false');
   params.set('keepalive_interval_ms', '5000');
-  if (!input.diarize) {
+  if (!liveModel || !input.diarize) {
     params.set('filter_background_audio', input.filterBackgroundAudio ? 'true' : 'false');
   }
   if (input.languageCode && input.languageCode !== 'auto') {
     params.set('language_code', input.languageCode);
   }
-  for (const term of limitKeyterms(input.keyterms)) params.append('keyterms', term);
+  for (const term of limitKeyterms(input.keyterms, liveModel ? 100 : 50)) params.append('keyterms', term);
   return `wss://api.elevenlabs.io/v1/speech-to-text/realtime?${params.toString()}`;
 }
 

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { DisplayMode, SourceKind } from '@/lib/types';
+import type { DisplayMode, OutputMode, SourceKind, SttModelId } from '@/lib/types';
+import { isSttModelId } from '@/lib/types';
 
 const KEY = 'lt.settings';
 const EVENT = 'lt-preferences';
@@ -20,6 +21,8 @@ export type DeskPreferences = {
   captionDirection: CaptionDirection;
   restoreSourceLang: string;
   restoreTargetLang: string;
+  sttModel: SttModelId;
+  outputMode: OutputMode;
 };
 
 const DEFAULTS: DeskPreferences = {
@@ -32,6 +35,8 @@ const DEFAULTS: DeskPreferences = {
   captionDirection: 'to-ko',
   restoreSourceLang: 'auto',
   restoreTargetLang: 'ko',
+  sttModel: 'scribe_v3_live',
+  outputMode: 'text',
 };
 
 function isCaptionDirection(value: unknown): value is CaptionDirection {
@@ -58,6 +63,8 @@ function parsePreferences(raw: string): DeskPreferences {
       captionDirection,
       restoreSourceLang: languageCode(parsed.restoreSourceLang, DEFAULTS.restoreSourceLang),
       restoreTargetLang: languageCode(parsed.restoreTargetLang, DEFAULTS.restoreTargetLang),
+      sttModel: isSttModelId(parsed.sttModel) ? parsed.sttModel : DEFAULTS.sttModel,
+      outputMode: parsed.outputMode === 'voice' ? 'voice' : 'text',
     };
   } catch {
     return DEFAULTS;

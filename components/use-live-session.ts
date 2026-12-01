@@ -11,6 +11,7 @@ import { cleanTranslation } from '@/lib/translate/clean';
 import { createTranslateQueue, type TranslateQueue } from '@/lib/translate/queue';
 import { majoritySpeaker, speakerLabel, speakerRuns } from '@/lib/stt/speakers';
 import { buildScribeUrl, createScribeClient, ScribeTokenError, type DiarizedPayload, type ScribeClient, type ScribeConnection } from '@/lib/stt/scribeClient';
+import { createVoiceClient } from '@/lib/stt/voiceClient';
 import { selectPartial, selectPartials, useSegmentStore } from '@/lib/store/segments';
 import type { CaptureKind, GlossaryItem, GuideKind, LiveSettings, Segment } from '@/lib/types';
 import {
@@ -255,6 +256,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     speakerId?: string;
     usePartial: boolean;
     afterId?: number;
+    queueTranslation?: boolean;
   }) => {
     const settings = options.settingsRef.current;
     const partial = selectPartial(useSegmentStore.getState().segments, input.lane);
@@ -274,6 +276,7 @@ export function useLiveSession(options: LiveSessionOptions) {
     if (!segment) return null;
     rememberCommit(segment, input.lane);
     useSegmentStore.getState().patch(segment.id, { status: 'translating' });
+    if (input.queueTranslation === false) return segment;
     queue().enqueue({
       segmentId: segment.id,
       text: segment.sourceText,
@@ -588,6 +591,71 @@ export function useLiveSession(options: LiveSessionOptions) {
   }, [options.signedIn]);
 
   const bindLane = (lane: Lane) => {
+    const chosen = options.settingsRef.current;
+    if (chosen.outputMode === 'voice') {
+      let pendingTranslation = '';
+      let openSegmentId: number | null = null;
+      const applyTranslation = (text: string) => {
+        if (!openSegmentId) {
+          pendingTranslation = text;
+          return;
+        }
+        useSegmentStore.getState().patch(openSegmentId, {
+          translatedText: text,
+          status: 'done',
+          firstTokenAt: Date.now(),
+        });
+      };
+      const voice = createVoiceClient({
+        sourceLanguage: chosen.sourceLang,
+        targetLanguage: chosen.targetLang === 'auto' ? 'ko' : chosen.targetLang,
+        handlers: {
+          onState: (state, detail) => {
+            lane.connection = state;
+            publishConnection();
+            if (detail) {
+              connectionDetailRef.current = detail;
+              setConnectionDetail(detail);
+              if (state === 'error' || state === 'suspended') setError(detail);
+            }
+            if (state === 'suspended') setNotice('일시 중단. 할당량 또는 약관 문제로 재연결하지 않습니다.');
+          },
+          onSessionStarted: () => flushRing(lane),
+          onPartial: (text, languageCode) => {
+            if (!text.trim()) return;
+            if (languageCode) detectedLangRef.current = languageCode;
+            useSegmentStore.getState().upsertPartial({
+              sourceId: lane.sourceKind,
+              lane: lane.role,
+              text,
+              lang: languageCode || detectedLangRef.current,
+              mediaTime: lane.sourceKind === 'file' ? mediaTimeRef.current : undefined,
+            });
+          },
+          onFinal: (text, languageCode) => {
+            if (languageCode) detectedLangRef.current = languageCode;
+            const created = acceptCommit({
+              lane: lane.role,
+              sourceKind: lane.sourceKind,
+              text,
+              lang: languageCode,
+              speaker: lane.fixedSpeaker ?? undefined,
+              usePartial: true,
+              queueTranslation: false,
+            });
+            openSegmentId = created?.id ?? null;
+            if (pendingTranslation) {
+              const held = pendingTranslation;
+              pendingTranslation = '';
+              applyTranslation(held);
+            }
+          },
+          onTranslation: applyTranslation,
+        },
+      });
+      lane.scribe = voice;
+      return voice;
+    }
     const scribe = createScribeClient({
       getSocketUrl: async () => {
         const response = await fetch('/api/stt-token', { method: 'POST' });
@@ -598,7 +666,7 @@ export function useLiveSession(options: LiveSessionOptions) {
         const current = options.settingsRef.current;
         return buildScribeUrl({
           token: payload.token,
-          modelId: payload.modelId || 'scribe_v3_live',
+          modelId: current.sttModel || payload.modelId || 'scribe_v3_live',
           languageCode: current.sourceLang,
           keyterms: keytermsRef.current,
           vadSilenceThresholdSecs: current.vadSeconds,
@@ -725,12 +793,15 @@ export function useLiveSession(options: LiveSessionOptions) {
       router.push('/login?next=/');
       return;
     }
-    if (!options.elevenlabsConfigured || !options.anthropicConfigured) {
+    const settings = options.settingsRef.current;
+    const voiceOutput = settings.outputMode === 'voice';
+    if (!options.elevenlabsConfigured || (!voiceOutput && !options.anthropicConfigured)) {
       void parkAudioContext();
-      setError('API 키가 없어 실시간 전사를 시작할 수 없습니다.');
+      setError(voiceOutput
+        ? 'ELEVENLABS_API_KEY가 없어 음성 번역을 시작할 수 없습니다.'
+        : 'API 키가 없어 실시간 전사를 시작할 수 없습니다.');
       return;
     }
-    const settings = options.settingsRef.current;
     if (settings.sourceKind === 'file' && !options.videoRef.current?.src) {
       void parkAudioContext();
       setError('재생할 파일을 먼저 선택하세요.');
@@ -751,7 +822,7 @@ export function useLiveSession(options: LiveSessionOptions) {
         role: 'single',
         sourceKind: settings.sourceKind as CaptureKind,
         fixedSpeaker: null,
-        diarize: settings.diarize,
+        diarize: settings.outputMode === 'voice' || settings.sttModel === 'scribe_v2_realtime' ? false : settings.diarize,
       }];
 
     const opened: MediaStream[] = [];
@@ -1132,6 +1203,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const retrySegment = (segmentId: number) => {
     const segment = useSegmentStore.getState().segments.find((item) => item.id === segmentId);
     if (!segment || !sessionIdRef.current) return;
+    if (options.settingsRef.current.outputMode === 'voice') return;
     useSegmentStore.getState().patch(segmentId, {
       status: 'translating',
       translatedText: '',
