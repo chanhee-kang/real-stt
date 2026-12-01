@@ -184,11 +184,9 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
         if (cancelled || !body) return;
         setElevenlabsConfigured(Boolean(body.elevenlabsConfigured));
         setAnthropicConfigured(Boolean(body.anthropicConfigured));
+        setConfigReady(true);
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setConfigReady(true);
-      });
+      .catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
 

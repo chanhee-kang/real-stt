@@ -305,9 +305,21 @@ export function useLiveSession(options: LiveSessionOptions) {
       speakerId: word.speaker_id,
     })));
     const usable = runs.filter((run) => run.text.trim().length > 2);
+    const speakerId = majoritySpeaker(usable.length > 0 ? usable : runs);
     if (segmentId != null) {
-      const speakerId = majoritySpeaker(usable.length > 0 ? usable : runs);
       useSegmentStore.getState().patch(segmentId, {
+        speaker: lane.fixedSpeaker ?? speakerLabel(speakerId),
+        speakerId,
+      });
+      return;
+    }
+    const previous = [...useSegmentStore.getState().segments].reverse().find((segment) => (
+      segment.status !== 'partial'
+      && (segment.lane ?? 'single') === lane.role
+      && segment.sourceText.trim() === text.trim()
+    ));
+    if (previous && Date.now() - (previous.committedAt ?? 0) < 10_000) {
+      useSegmentStore.getState().patch(previous.id, {
         speaker: lane.fixedSpeaker ?? speakerLabel(speakerId),
         speakerId,
       });
@@ -369,7 +381,6 @@ export function useLiveSession(options: LiveSessionOptions) {
         lane.commitPending = false;
         const still = selectPartial(useSegmentStore.getState().segments, lane.role);
         if (still?.id !== id) return;
-        if (lane.diarize) return;
         acceptCommit({
           lane: lane.role,
           sourceKind: lane.sourceKind,
@@ -592,12 +603,13 @@ export function useLiveSession(options: LiveSessionOptions) {
   }, [options.signedIn]);
 
   const bindLane = (lane: Lane) => {
-    let modelFallback: string | null = null;
+    let safeSocket = false;
     const scribe = createScribeClient({
       recoverInvalidRequest: () => {
-        if (modelFallback || options.settingsRef.current.sttModel !== 'scribe_v2_realtime') return false;
-        modelFallback = 'scribe_v3_live';
-        setNotice('Scribe v2 Realtime 연결이 거절되어 Scribe v3 Live로 다시 연결합니다.');
+        if (safeSocket) return false;
+        safeSocket = true;
+        lane.diarize = false;
+        setNotice('음성 인식 설정이 거절되어 Scribe v3 Live 기본 설정으로 다시 연결합니다.');
         return true;
       },
       getSocketUrl: async () => {
@@ -607,14 +619,16 @@ export function useLiveSession(options: LiveSessionOptions) {
           throw new ScribeTokenError(payload.message || 'ElevenLabs 토큰 발급에 실패했습니다.', response.status);
         }
         const current = options.settingsRef.current;
+        const selected = current.sttModel === 'scribe_v2_realtime' ? 'scribe_v2_realtime' : 'scribe_v3_live';
         return buildScribeUrl({
           token: payload.token,
-          modelId: modelFallback || current.sttModel || payload.modelId || 'scribe_v3_live',
+          modelId: safeSocket ? 'scribe_v3_live' : selected,
           languageCode: current.sourceLang,
           keyterms: keytermsRef.current,
           vadSilenceThresholdSecs: current.vadSeconds,
-          diarize: lane.diarize && !modelFallback,
+          diarize: lane.diarize,
           filterBackgroundAudio: !lane.diarize && lane.sourceKind === 'mic',
+          safe: safeSocket,
         });
       },
       handlers: {
@@ -670,8 +684,10 @@ export function useLiveSession(options: LiveSessionOptions) {
           }
           if (meta.timestamps && meta.segmentIndex == null) {
             const pending = [...pendingRef.current.entries()].reverse().find(([, item]) => item.lane === lane.role);
-            if (pending && languageCode) pending[1].lang = languageCode;
-            return;
+            if (pending) {
+              if (languageCode) pending[1].lang = languageCode;
+              return;
+            }
           }
           const segmentIndex = meta.segmentIndex ?? lane.nextIndex;
           lane.nextIndex = Math.max(lane.nextIndex, segmentIndex + 1);

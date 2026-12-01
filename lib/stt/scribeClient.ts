@@ -80,7 +80,7 @@ function scribeFailureMessage(messageType: string): string {
     return 'ElevenLabs 사용 한도에 도달했습니다. 계정 크레딧과 요금제를 확인하세요.';
   }
   if (messageType.includes('unaccepted')) return 'ElevenLabs 약관 동의가 필요합니다. 콘솔에서 약관을 확인하세요.';
-  if (messageType === 'invalid_request') return '음성 인식 설정이 거절되었습니다. 인식 모델을 Scribe v3 Live로 두고 다시 시도하세요.';
+  if (messageType === 'invalid_request') return '음성 인식 설정이 거절되었습니다. 녹음을 다시 시작하세요.';
   if (messageType === 'input_error') return '음성 형식이 올바르지 않습니다. 녹음을 다시 시작하세요.';
   return '음성 인식 연결에 실패했습니다.';
 }
@@ -103,6 +103,14 @@ const IGNORED_EVENTS = new Set([
   'committed_transcript_entities',
   'redacted_transcript',
   'edited_transcript',
+  'speaker_names',
+]);
+
+const COMMIT_EVENTS = new Set([
+  'committed_transcript',
+  'committed_transcript_with_timestamps',
+  'final_transcript',
+  'final_transcript_with_timestamps',
 ]);
 
 export function buildScribeUrl(input: {
@@ -113,19 +121,21 @@ export function buildScribeUrl(input: {
   vadSilenceThresholdSecs: number;
   filterBackgroundAudio: boolean;
   diarize: boolean;
+  safe?: boolean;
 }): string {
-  const liveModel = input.modelId !== 'scribe_v2_realtime';
+  const modelId = input.safe || input.modelId !== 'scribe_v2_realtime' ? 'scribe_v3_live' : 'scribe_v2_realtime';
+  const liveModel = modelId === 'scribe_v3_live';
   const vadSeconds = Math.min(3, Math.max(0.3, input.vadSilenceThresholdSecs));
   const params = new URLSearchParams();
-  params.set('model_id', liveModel ? 'scribe_v3_live' : 'scribe_v2_realtime');
+  params.set('model_id', modelId);
   params.set('token', input.token);
   params.set('audio_format', 'pcm_16000');
-  params.set('commit_strategy', liveModel ? 'turn_prediction' : 'vad');
+  params.set('commit_strategy', input.safe || !liveModel ? 'vad' : 'turn_prediction');
   params.set('vad_silence_threshold_secs', String(vadSeconds));
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
-  params.set('keepalive_interval_ms', '5000');
-  if (liveModel) {
+  if (!input.safe) params.set('keepalive_interval_ms', '5000');
+  if (!input.safe && liveModel) {
     params.set('diarize', input.diarize ? 'true' : 'false');
     params.set('multilang_mode', 'false');
     if (!input.diarize) params.set('filter_background_audio', input.filterBackgroundAudio ? 'true' : 'false');
@@ -133,7 +143,9 @@ export function buildScribeUrl(input: {
   if (input.languageCode && input.languageCode !== 'auto') {
     params.set('language_code', input.languageCode);
   }
-  for (const term of limitKeyterms(input.keyterms, liveModel ? 100 : 50)) params.append('keyterms', term);
+  if (!input.safe) {
+    for (const term of limitKeyterms(input.keyterms, liveModel ? 100 : 50)) params.append('keyterms', term);
+  }
   return `wss://api.elevenlabs.io/v1/speech-to-text/realtime?${params.toString()}`;
 }
 
@@ -208,10 +220,10 @@ export function createScribeClient(input: {
       input.handlers.onPartial(payload.text ?? '', languageCode);
       return;
     }
-    if (messageType === 'committed_transcript' || messageType === 'committed_transcript_with_timestamps') {
+    if (COMMIT_EVENTS.has(messageType)) {
       input.handlers.onCommitted(payload.text ?? '', languageCode, {
         segmentIndex: typeof payload.segment_index === 'number' ? payload.segment_index : undefined,
-        timestamps: messageType === 'committed_transcript_with_timestamps',
+        timestamps: messageType.endsWith('_with_timestamps'),
       });
       return;
     }
@@ -274,7 +286,8 @@ export function createScribeClient(input: {
     }
     if (messageType === 'invalid_request' && input.recoverInvalidRequest?.()) {
       afterClose = 'immediate';
-      input.handlers.onState('reconnecting', 'Scribe v2 Realtime 연결이 거절되어 Scribe v3 Live로 다시 연결합니다.');
+      input.handlers.onState('reconnecting', '음성 인식 설정을 기본값으로 낮춰 다시 연결합니다.');
+      socket?.close();
       return;
     }
     if (NO_RETRY.has(messageType)) {
@@ -282,10 +295,10 @@ export function createScribeClient(input: {
       afterClose = 'halt';
       const suspended = messageType === 'quota_exceeded' || messageType === 'resource_exhausted' || messageType.includes('unaccepted');
       input.handlers.onState(suspended ? 'suspended' : 'error', scribeFailureMessage(messageType));
+      socket?.close();
       return;
     }
     afterClose = 'backoff';
-    input.handlers.onState('reconnecting', '음성 인식 연결이 끊겨 다시 연결합니다.');
   };
 
   const open = (url: string) => {
@@ -305,8 +318,10 @@ export function createScribeClient(input: {
     next.onerror = () => {
       // The close handler decides whether to reconnect.
     };
+    let closed = false;
     next.onclose = () => {
-      if (current !== generation) return;
+      if (current !== generation || closed) return;
+      closed = true;
       ready = false;
       socket = null;
       if (!expectClose) input.handlers.onPartialLost();
