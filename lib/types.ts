@@ -38,8 +38,6 @@ export type ContextPair = {
 
 export type SttModelId = 'scribe_v3_live' | 'scribe_v2_realtime';
 
-export type OutputMode = 'text' | 'voice';
-
 export const STT_MODELS: { id: SttModelId; label: string }[] = [
   { id: 'scribe_v3_live', label: 'Scribe v3 Live' },
   { id: 'scribe_v2_realtime', label: 'Scribe v2 Realtime' },
@@ -60,7 +58,6 @@ export type LiveSettings = {
   vadSeconds: number;
   diarize: boolean;
   sttModel: SttModelId;
-  outputMode: OutputMode;
 };
 
 export type GuideKind = 'tab' | 'system' | 'browser';
