@@ -346,6 +346,18 @@ export function useLiveSession(options: LiveSessionOptions) {
     const key = `${lane.role}:${segmentIndex}`;
     const existing = pendingRef.current.get(key);
     if (existing) window.clearTimeout(existing.timer);
+    const normalized = text.trim();
+    const recent = recentCommitRef.current.get(lane.role);
+    if (recent && recent.text === normalized && Date.now() - recent.at < 2500) {
+      pendingRef.current.set(key, {
+        lane: lane.role,
+        text,
+        lang: lang ?? existing?.lang,
+        timer: 0,
+        segmentId: existing?.segmentId,
+      });
+      return;
+    }
     let segmentId = existing?.segmentId;
     if (segmentId == null) {
       const created = acceptCommit({
@@ -357,6 +369,12 @@ export function useLiveSession(options: LiveSessionOptions) {
         usePartial: true,
       });
       segmentId = created?.id;
+      if (created) recentCommitRef.current.set(lane.role, { text: normalized, at: Date.now() });
+    } else if (normalized && existing && existing.text.trim() !== normalized) {
+      useSegmentStore.getState().patch(segmentId, {
+        sourceText: normalized,
+        lang: lang ?? existing.lang,
+      });
     }
     pendingRef.current.set(key, {
       lane: lane.role,
@@ -667,10 +685,19 @@ export function useLiveSession(options: LiveSessionOptions) {
         },
         onCommitted: (text, languageCode, meta) => {
           if (languageCode) detectedLangRef.current = languageCode;
+          const normalized = text.trim();
+          if (!normalized) return;
+          const recent = recentCommitRef.current.get(lane.role);
+          if (recent && recent.text === normalized && Date.now() - recent.at < 2500) {
+            if (lane.diarize && meta.segmentIndex != null) {
+              const key = `${lane.role}:${meta.segmentIndex}`;
+              const pending = pendingRef.current.get(key);
+              if (pending && languageCode) pending.lang = languageCode;
+              lane.nextIndex = Math.max(lane.nextIndex, meta.segmentIndex + 1);
+            }
+            return;
+          }
           if (!lane.diarize) {
-            const normalized = text.trim();
-            const recent = recentCommitRef.current.get(lane.role);
-            if (recent && recent.text === normalized && Date.now() - recent.at < 2000) return;
             recentCommitRef.current.set(lane.role, { text: normalized, at: Date.now() });
             acceptCommit({
               lane: lane.role,
@@ -682,10 +709,21 @@ export function useLiveSession(options: LiveSessionOptions) {
             });
             return;
           }
-          if (meta.timestamps && meta.segmentIndex == null) {
-            const pending = [...pendingRef.current.entries()].reverse().find(([, item]) => item.lane === lane.role);
+          if (meta.segmentIndex == null) {
+            const pending = [...pendingRef.current.entries()].reverse().find(([, item]) => (
+              item.lane === lane.role && item.text.trim() === normalized
+            )) ?? [...pendingRef.current.entries()].reverse().find(([, item]) => item.lane === lane.role);
             if (pending) {
               if (languageCode) pending[1].lang = languageCode;
+              if (normalized && pending[1].text.trim() !== normalized) {
+                pending[1].text = text;
+                if (pending[1].segmentId != null) {
+                  useSegmentStore.getState().patch(pending[1].segmentId, {
+                    sourceText: normalized,
+                    lang: languageCode ?? pending[1].lang,
+                  });
+                }
+              }
               return;
             }
           }

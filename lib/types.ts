@@ -89,16 +89,17 @@ export function languageName(code: string | undefined): string {
   return match?.label ?? code;
 }
 
-export const PARTIAL_FORCE_COMMIT_MS = 1_500;
+export const PARTIAL_FORCE_COMMIT_MS = 1_800;
 export const RING_BUFFER_MS = 5_000;
 export const DEFAULT_CHUNK_MS = 100;
 export const MAX_CHUNK_MS = 250;
 export const MIN_CHUNK_MS = 50;
-export const DEFAULT_VAD_SECONDS = 0.5;
-export const TRANSLATE_CONCURRENCY = 3;
-export const CONTEXT_PAIRS = 2;
+/** Backup silence commit under turn_prediction; short enough for captions, long enough to avoid mid-clause chops. */
+export const DEFAULT_VAD_SECONDS = 0.8;
+export const TRANSLATE_CONCURRENCY = 4;
+export const CONTEXT_PAIRS = 1;
 export const QUEUE_DOWNGRADE_DEPTH = 5;
-export const FIRST_TOKEN_TIMEOUT_MS = 5_000;
+export const FIRST_TOKEN_TIMEOUT_MS = 4_000;
 export const TRANSLATE_RATE_LIMIT = 120;
 export const STT_TOKEN_RATE_LIMIT = 10;
 export const SAMPLE_RATE = 16_000;

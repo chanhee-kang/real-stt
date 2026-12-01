@@ -94,10 +94,15 @@ function upstreamError(error: unknown, apiKey: string): HttpError {
   return new HttpError(502, '번역 서버 오류입니다.', 'upstream');
 }
 
+const LOOKUP_BUDGET_MS = 400;
+type GlossaryRow = { src: string; tgt: string };
+let glossaryCache: { at: number; rows: GlossaryRow[] } | null = null;
+const GLOSSARY_CACHE_MS = 30_000;
+
 async function optionalRows<T extends Record<string, unknown>>(sql: string, params: unknown[]): Promise<T[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<T[]>((resolve) => {
-    timer = setTimeout(() => resolve([]), 1500);
+    timer = setTimeout(() => resolve([]), LOOKUP_BUDGET_MS);
   });
   const lookup = query<T>(sql, params).then(
     (rows) => rows,
@@ -110,6 +115,17 @@ async function optionalRows<T extends Record<string, unknown>>(sql: string, para
   const rows = await Promise.race([lookup, timeout]);
   if (timer) clearTimeout(timer);
   return rows;
+}
+
+async function loadGlossary(): Promise<GlossaryRow[]> {
+  const cached = glossaryCache;
+  if (cached && Date.now() - cached.at < GLOSSARY_CACHE_MS) return cached.rows;
+  const rows = await optionalRows<GlossaryRow>(
+    `SELECT src, tgt FROM glossary ORDER BY position ASC, id ASC`,
+    [],
+  );
+  if (rows.length > 0 || !cached) glossaryCache = { at: Date.now(), rows };
+  return glossaryCache?.rows ?? rows;
 }
 
 function abortStream(stream: MessageStream): void {
@@ -199,22 +215,18 @@ export async function POST(request: Request) {
     const body = await readJson(request, bodySchema);
     if (body.text.length <= 2) throw new HttpError(400, '번역할 문장이 너무 짧습니다.', 'bad_request');
     const sessionId = assertUuid(body.sessionId, 'sessionId');
-    const owned = await optionalRows<{ user_id: string }>(
-      `SELECT user_id FROM sessions WHERE id = $1`,
-      [sessionId],
+    const ownership = optionalRows<{ user_id: string }>(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
+    const glossaryPromise = loadGlossary();
+    const rateLimit = enforceRateLimit(user.id, 'translate', TRANSLATE_RATE_LIMIT);
+    const [owned, glossary] = await Promise.all([ownership, glossaryPromise, rateLimit]).then(
+      ([sessionRows, glossaryRows]) => [sessionRows, glossaryRows] as const,
     );
     if (owned[0] && owned[0].user_id !== user.id) {
       throw new HttpError(404, '세션을 찾지 못했습니다.', 'not_found');
     }
-    await enforceRateLimit(user.id, 'translate', TRANSLATE_RATE_LIMIT);
-
-    const glossary = await optionalRows<{ src: string; tgt: string }>(
-      `SELECT src, tgt FROM glossary ORDER BY position ASC, id ASC`,
-      [],
-    );
     const anthropic = new Anthropic({ apiKey });
     const quality = body.quality ?? false;
-    const requestBody: TranslateBody = { ...body, quality, style: body.style ?? 'da' };
+    const requestBody: TranslateBody = { ...body, quality, style: body.style ?? 'da', context: body.context.slice(-1) };
     const requested = quality ? qualityModel() : realtimeModel();
     const fallback = quality ? FALLBACK_QUALITY_MODEL : FALLBACK_REALTIME_MODEL;
     const opened = await openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal);
@@ -306,7 +318,7 @@ function openStream(
 ): MessageStream {
   return anthropic.messages.stream({
     model,
-    max_tokens: quality ? 1024 : 512,
+    max_tokens: quality ? 1024 : 384,
     ...(usesAdaptiveThinking(model) ? { output_config: { effort: 'low' as const } } : {}),
     system: [
       {

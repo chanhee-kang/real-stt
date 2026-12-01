@@ -5,7 +5,7 @@ import "@fontsource/ibm-plex-sans-kr/400.css";
 import "@fontsource/ibm-plex-sans-kr/500.css";
 import "./globals.css";
 
-const themeBoot = `try{var t=localStorage.getItem('lt.theme');document.documentElement.dataset.theme=t==='dark'?'dark':'light'}catch(e){}`;
+const themeBoot = `try{var t=localStorage.getItem('lt.theme');document.documentElement.dataset.theme=t==='light'?'light':'dark'}catch(e){document.documentElement.dataset.theme='dark'}`;
 
 export const metadata: Metadata = {
   title: "실시간 번역",
@@ -20,7 +20,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="ko" className="h-full antialiased">
+    <html lang="ko" data-theme="dark" className="h-full antialiased">
       <body className="flex min-h-dvh flex-col bg-paper text-ink">
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
         <ThemeSync />

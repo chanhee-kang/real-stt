@@ -17,7 +17,10 @@ function subscribe(onStoreChange: () => void): () => void {
 }
 
 function readTheme(): ThemeName {
-  return localStorage.getItem(KEY) === 'dark' ? 'dark' : 'light';
+  const stored = localStorage.getItem(KEY);
+  if (stored === 'light') return 'light';
+  if (stored === 'dark') return 'dark';
+  return 'dark';
 }
 
 export function applyTheme(theme: ThemeName): void {
@@ -25,7 +28,7 @@ export function applyTheme(theme: ThemeName): void {
 }
 
 export function useTheme(): [ThemeName, (next: ThemeName) => void] {
-  const theme = useSyncExternalStore(subscribe, readTheme, (): ThemeName => 'light');
+  const theme = useSyncExternalStore(subscribe, readTheme, (): ThemeName => 'dark');
   const setTheme = (next: ThemeName) => {
     localStorage.setItem(KEY, next);
     applyTheme(next);

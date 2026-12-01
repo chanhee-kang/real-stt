@@ -130,11 +130,18 @@ export function buildScribeUrl(input: {
   params.set('model_id', modelId);
   params.set('token', input.token);
   params.set('audio_format', 'pcm_16000');
+  // turn_prediction (v3 Live) commits when the speaker finishes; VAD silence is the backup.
   params.set('commit_strategy', input.safe || !liveModel ? 'vad' : 'turn_prediction');
   params.set('vad_silence_threshold_secs', String(vadSeconds));
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
-  if (!input.safe) params.set('keepalive_interval_ms', '5000');
+  if (!input.safe) {
+    params.set('vad_threshold', '0.35');
+    params.set('min_speech_duration_ms', '100');
+    params.set('min_silence_duration_ms', '100');
+    params.set('keepalive_interval_ms', '5000');
+    params.set('no_verbatim', 'true');
+  }
   if (!input.safe && liveModel) {
     params.set('diarize', input.diarize ? 'true' : 'false');
     params.set('multilang_mode', 'false');
