@@ -1,4 +1,4 @@
-import { isIosDevice } from '@/lib/audio/sources';
+import { detachDisplayVideo, isIosDevice } from '@/lib/audio/sources';
 import { SAMPLE_RATE } from '@/lib/types';
 
 export type CaptureHandlers = {
@@ -77,6 +77,20 @@ export function primeAudioContext(): void {
   if (sharedContext.state === 'suspended') void sharedContext.resume().catch(() => undefined);
 }
 
+/** Resume after getDisplayMedia / focus loss; retries because the share picker often suspends AudioContext. */
+export async function ensureAudioContextRunning(): Promise<boolean> {
+  primeAudioContext();
+  const context = sharedContext;
+  if (!context) return false;
+  for (const delay of [0, 50, 150, 400, 800]) {
+    if (delay > 0) await new Promise<void>((resolve) => { window.setTimeout(resolve, delay); });
+    if (context.state === 'closed') return false;
+    if (context.state === 'running') return true;
+    await context.resume().catch(() => undefined);
+  }
+  return context.state === 'running';
+}
+
 export async function parkAudioContext(): Promise<void> {
   if (captureUsers > 0) return;
   const context = sharedContext;
@@ -110,14 +124,11 @@ export async function startCapture(
   handlers: CaptureHandlers,
   options?: { chunkSamples?: number },
 ): Promise<CaptureHandle> {
-  primeAudioContext();
+  const running = await ensureAudioContextRunning();
   const context = sharedContext;
   if (!context) throw new Error('이 브라우저는 오디오 처리를 지원하지 않습니다.');
-  if (context.state === 'suspended') {
-    await Promise.race([
-      context.resume().catch(() => undefined),
-      new Promise<void>((resolve) => { window.setTimeout(resolve, 500); }),
-    ]);
+  if (!running && context.state !== 'running') {
+    throw new Error('오디오 엔진이 일시 정지되었습니다. 페이지를 한 번 클릭한 뒤 다시 녹음하세요.');
   }
   captureUsers += 1;
   try {
@@ -128,6 +139,7 @@ export async function startCapture(
   }
 
   let chunkSamples = options?.chunkSamples ?? 1600;
+  // Bind while display video is still live — stopping video first yields silent PCM in Chromium.
   const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -147,6 +159,9 @@ export async function startCapture(
   analyser.connect(node);
   node.connect(silent);
   silent.connect(context.destination);
+
+  // Video was only needed for the picker / to keep Chromium's capture session alive until now.
+  if (stream.getVideoTracks().length > 0) detachDisplayVideo(stream);
 
   const samples = new Float32Array(analyser.fftSize);
   let frame = 0;

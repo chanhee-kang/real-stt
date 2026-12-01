@@ -121,6 +121,8 @@ export function buildScribeUrl(input: {
   vadSilenceThresholdSecs: number;
   filterBackgroundAudio: boolean;
   diarize: boolean;
+  /** Laptop speaker / tab loopback — quieter and less mic-like; lower VAD threshold. */
+  playbackAudio?: boolean;
   safe?: boolean;
 }): string {
   const modelId = input.safe || input.modelId !== 'scribe_v2_realtime' ? 'scribe_v3_live' : 'scribe_v2_realtime';
@@ -136,7 +138,7 @@ export function buildScribeUrl(input: {
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
   if (!input.safe) {
-    params.set('vad_threshold', '0.35');
+    params.set('vad_threshold', input.playbackAudio ? '0.25' : '0.35');
     params.set('min_speech_duration_ms', '100');
     params.set('min_silence_duration_ms', '100');
     params.set('keepalive_interval_ms', '5000');

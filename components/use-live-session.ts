@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { parkAudioContext, primeAudioContext, startCapture, type CaptureHandle } from '@/lib/audio/capture';
+import { ensureAudioContextRunning, parkAudioContext, primeAudioContext, startCapture, type CaptureHandle } from '@/lib/audio/capture';
 import { createRingBuffer, type RingBuffer } from '@/lib/audio/ringBuffer';
 import { describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
 import type { LatencySample } from '@/lib/metrics/stats';
@@ -646,6 +646,7 @@ export function useLiveSession(options: LiveSessionOptions) {
           vadSilenceThresholdSecs: current.vadSeconds,
           diarize: lane.diarize,
           filterBackgroundAudio: !lane.diarize && lane.sourceKind === 'mic',
+          playbackAudio: lane.sourceKind === 'system' || lane.sourceKind === 'tab',
           safe: safeSocket,
         });
       },
@@ -855,6 +856,10 @@ export function useLiveSession(options: LiveSessionOptions) {
           abandon();
           return;
         }
+        // Share picker often suspends AudioContext; resume before wiring MediaStreamSource.
+        if (plan.sourceKind === 'system' || plan.sourceKind === 'tab') {
+          await ensureAudioContextRunning();
+        }
         opened.push(stream);
       }
     } catch (cause) {
@@ -985,8 +990,17 @@ export function useLiveSession(options: LiveSessionOptions) {
     for (const lane of lanes) {
       const stream = lane.stream;
       const audioTrack = stream?.getAudioTracks()[0];
-      if (audioTrack) audioTrack.onended = () => { void stopRef.current(); };
+      if (audioTrack) {
+        audioTrack.onended = () => { void stopRef.current(); };
+        audioTrack.onmute = () => {
+          if (lane.sourceKind !== 'system' && lane.sourceKind !== 'tab') return;
+          levelAlertRef.current = true;
+          setLevelAlert(true);
+          setNotice('공유 오디오가 음소거되었습니다. 브라우저 공유 표시줄에서 오디오 공유가 켜져 있는지 확인하세요.');
+        };
+      }
       let levelSentAt = 0;
+      let peakRms = 0;
       if (cancelled()) {
         abandon();
         return;
@@ -1004,6 +1018,7 @@ export function useLiveSession(options: LiveSessionOptions) {
         },
         onLevel: (rms) => {
           lane.level = rms;
+          if (rms > peakRms) peakRms = rms;
           const now = performance.now();
           if (now - levelSentAt > 100) {
             levelSentAt = now;
@@ -1019,6 +1034,22 @@ export function useLiveSession(options: LiveSessionOptions) {
           }
         },
       }, { chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE) });
+
+      // Flat meter after a correct-looking share usually means the capture graph went silent.
+      if (lane.sourceKind === 'system' || lane.sourceKind === 'tab') {
+        window.setTimeout(() => {
+          if (!activeRef.current || cancelled() || peakRms >= SPEECH_RMS * 0.5) return;
+          const track = lane.stream?.getAudioTracks()[0];
+          if (!track || track.readyState !== 'live') return;
+          levelAlertRef.current = true;
+          setLevelAlert(true);
+          setNotice(
+            lane.sourceKind === 'tab'
+              ? '탭 오디오 레벨이 없습니다. 공유 창에서 ‘탭 오디오 공유’를 켰는지, 해당 탭에서 소리가 나는지 확인하세요.'
+              : '시스템 오디오 레벨이 없습니다. 전체 화면 + ‘시스템 오디오 공유’인지, 재생이 실제로 나는지 확인하세요. macOS는 화면 기록 권한이 필요할 수 있습니다.',
+          );
+        }, 3500);
+      }
     }
 
     const fileLane = lanes.find((lane) => lane.sourceKind === 'file');

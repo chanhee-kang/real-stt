@@ -118,14 +118,69 @@ type TabCaptureConstraints = DisplayMediaStreamOptions & {
   windowAudio?: 'exclude' | 'window' | 'system';
 };
 
-const cleanAudio: MediaTrackConstraints = {
-  echoCancellation: false,
-  noiseSuppression: false,
-  autoGainControl: false,
-};
-
 function stopTracks(stream: MediaStream) {
   stream.getTracks().forEach((track) => track.stop());
+}
+
+/** Keep display video until Web Audio has latched the stream; then disable/stop it. */
+export function detachDisplayVideo(stream: MediaStream): void {
+  for (const track of stream.getVideoTracks()) {
+    try {
+      track.enabled = false;
+    } catch {
+      // ignore
+    }
+    try {
+      track.stop();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function waitForUnmute(track: MediaStreamTrack, timeoutMs: number): Promise<void> {
+  if (!track.muted) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      track.removeEventListener('unmute', finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    track.addEventListener('unmute', finish, { once: true });
+  });
+}
+
+async function requireLiveDisplayAudio(stream: MediaStream, kind: 'tab' | 'system'): Promise<MediaStreamTrack> {
+  const audio = stream.getAudioTracks()[0];
+  if (!audio) {
+    stopTracks(stream);
+    if (kind === 'tab') {
+      throw new SourceError(
+        'NO_TAB_AUDIO',
+        '탭 오디오가 공유되지 않았습니다. 공유 창에서 Chrome 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시도하세요.',
+      );
+    }
+    throw new SourceError(
+      'NO_SYSTEM_AUDIO',
+      '시스템 오디오가 공유되지 않았습니다. 공유 창에서 ‘전체 화면’을 고르고 ‘시스템 오디오 공유’(또는 Also share system audio)를 켜세요. 창만 고르면 스피커 소리가 안 들어옵니다.',
+    );
+  }
+  if (!audio.enabled) audio.enabled = true;
+  await waitForUnmute(audio, 1000);
+  if (audio.readyState === 'ended' || !audio.enabled || audio.muted) {
+    stopTracks(stream);
+    throw new SourceError(
+      kind === 'tab' ? 'NO_TAB_AUDIO' : 'NO_SYSTEM_AUDIO',
+      kind === 'tab'
+        ? '탭 오디오 트랙이 음소거되었거나 종료되었습니다. 공유 창에서 ‘탭 오디오 공유’를 켠 뒤 다시 시도하세요.'
+        : '시스템 오디오 트랙이 음소거되었거나 종료되었습니다. 전체 화면 + ‘시스템 오디오 공유’를 켠 상태로 다시 공유하세요.',
+    );
+  }
+  return audio;
 }
 
 function isRetryableDisplayError(error: unknown): boolean {
@@ -216,16 +271,8 @@ async function captureDisplay(mode: 'tab' | 'system'): Promise<MediaStream> {
       ? lastError
       : new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
   }
-
-  // Prefer clean playback audio (no AEC/NS) when the browser allows it.
-  const audioTrack = stream.getAudioTracks()[0];
-  if (audioTrack) {
-    try {
-      await audioTrack.applyConstraints(cleanAudio);
-    } catch {
-      // Some share surfaces reject constraint updates; keep the track as shared.
-    }
-  }
+  // Do not apply mic DSP constraints to display-audio tracks — that can renegotiate
+  // loopback into silence on some Chromium builds. Leave the shared track as-is.
   return stream;
 }
 
@@ -288,22 +335,11 @@ export async function getSourceStream(
   if (kind === 'mic') return getMicrophoneStream(options.deviceId);
 
   if (kind === 'tab' || kind === 'system') {
-    const display = await captureDisplay(kind === 'system' ? 'system' : 'tab');
-    // Video is required by the picker; we only need the audio track for STT.
-    display.getVideoTracks().forEach((track) => track.stop());
-    if (display.getAudioTracks().length === 0) {
-      stopTracks(display);
-      if (kind === 'tab') {
-        throw new SourceError(
-          'NO_TAB_AUDIO',
-          '탭 오디오가 공유되지 않았습니다. 공유 창에서 Chrome 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시도하세요.',
-        );
-      }
-      throw new SourceError(
-        'NO_SYSTEM_AUDIO',
-        '시스템 오디오가 공유되지 않았습니다. 공유 창에서 ‘전체 화면’을 고르고 ‘시스템 오디오 공유’(또는 Also share system audio)를 켜세요. 창만 고르면 스피커 소리가 안 들어옵니다.',
-      );
-    }
+    const mode = kind === 'system' ? 'system' : 'tab';
+    const display = await captureDisplay(mode);
+    // Keep video tracks alive until createMediaStreamSource runs. Stopping them here
+    // is a Chromium silence quirk: audio stays "live" but MediaStreamSource gets zeros.
+    await requireLiveDisplayAudio(display, mode);
     return display;
   }
 
