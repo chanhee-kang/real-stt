@@ -29,7 +29,7 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
         {kind === 'system' && <SystemGuide platform={platform} />}
         {kind === 'browser' && (
           <p className="mt-3 text-sm leading-6 text-ink/80">
-            Safari와 Firefox, 모바일 Chrome에서는 탭·시스템 오디오 캡처를 지원하지 않습니다. Chrome 또는 Edge 데스크톱에서 열어 주세요. iPhone·iPad는 마이크만 사용할 수 있습니다.
+            Safari·Firefox·iPhone·iPad에서는 탭·시스템 오디오 API가 없어 마이크만 됩니다. 노트북 재생음·회의 앱 소리는 Windows/macOS의 Chrome 또는 Edge에서 ‘시스템’ 또는 ‘탭’으로 들으세요.
           </p>
         )}
         <button type="button" onClick={onClose} className="solid mt-6 min-h-11 w-full touch-manipulation sm:w-auto">

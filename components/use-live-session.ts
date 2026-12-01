@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { ensureAudioContextRunning, parkAudioContext, primeAudioContext, startCapture, type CaptureHandle } from '@/lib/audio/capture';
 import { createRingBuffer, type RingBuffer } from '@/lib/audio/ringBuffer';
-import { describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
+import { consumeDisplayCaptureInfo, describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
 import type { LatencySample } from '@/lib/metrics/stats';
 import { cleanTranslation } from '@/lib/translate/clean';
 import { createTranslateQueue, type TranslateQueue } from '@/lib/translate/queue';
@@ -859,6 +859,10 @@ export function useLiveSession(options: LiveSessionOptions) {
         // Share picker often suspends AudioContext; resume before wiring MediaStreamSource.
         if (plan.sourceKind === 'system' || plan.sourceKind === 'tab') {
           await ensureAudioContextRunning();
+          const displayInfo = consumeDisplayCaptureInfo();
+          if (displayInfo?.fellBackToTab) {
+            setNotice('시스템 오디오 대신 탭 오디오로 연결했습니다. 공유 창에서 소리가 나는 탭 + ‘탭 오디오 공유’를 확인하세요.');
+          }
         }
         opened.push(stream);
       }
@@ -1005,6 +1009,7 @@ export function useLiveSession(options: LiveSessionOptions) {
         abandon();
         return;
       }
+      const playback = lane.sourceKind === 'system' || lane.sourceKind === 'tab';
       lane.capture = await startCapture(stream as MediaStream, {
         onChunk: (audioBase64, durationMs) => {
           if (pausedRef.current && lane.sourceKind === 'file') return;
@@ -1033,22 +1038,28 @@ export function useLiveSession(options: LiveSessionOptions) {
             setLevelAlert(false);
           }
         },
-      }, { chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE) });
+      }, {
+        chunkSamples: Math.round((chunkMs() / 1000) * SAMPLE_RATE),
+        playbackGain: playback ? 1.6 : 1,
+      });
 
-      // Flat meter after a correct-looking share usually means the capture graph went silent.
-      if (lane.sourceKind === 'system' || lane.sourceKind === 'tab') {
+      // Fail loud: a live display-audio track with flat PCM means capture never reached STT.
+      if (playback) {
         window.setTimeout(() => {
-          if (!activeRef.current || cancelled() || peakRms >= SPEECH_RMS * 0.5) return;
+          if (!activeRef.current || cancelled()) return;
+          const peak = Math.max(peakRms, lane.capture?.getPeakRms() ?? 0);
+          if (peak >= SPEECH_RMS * 0.35) return;
           const track = lane.stream?.getAudioTracks()[0];
           if (!track || track.readyState !== 'live') return;
           levelAlertRef.current = true;
           setLevelAlert(true);
-          setNotice(
-            lane.sourceKind === 'tab'
-              ? '탭 오디오 레벨이 없습니다. 공유 창에서 ‘탭 오디오 공유’를 켰는지, 해당 탭에서 소리가 나는지 확인하세요.'
-              : '시스템 오디오 레벨이 없습니다. 전체 화면 + ‘시스템 오디오 공유’인지, 재생이 실제로 나는지 확인하세요. macOS는 화면 기록 권한이 필요할 수 있습니다.',
-          );
-        }, 3500);
+          const message = lane.sourceKind === 'tab'
+            ? '탭 오디오가 STT로 들어오지 않습니다. 공유 창에서 소리가 나는 탭을 고르고 ‘탭 오디오 공유’를 켠 뒤 다시 시작하세요.'
+            : '시스템 오디오가 STT로 들어오지 않습니다. ‘전체 화면’ + ‘시스템 오디오 공유’인지 확인하거나, 입력에서 ‘탭’으로 바꿔 다시 시도하세요.';
+          setGuide(lane.sourceKind === 'tab' ? 'tab' : 'system');
+          setError(message);
+          void stopRef.current();
+        }, 2800);
       }
     }
 

@@ -11,7 +11,7 @@ import { useLiveSession } from '@/components/use-live-session';
 import { useDeskPreferences } from '@/lib/client/preferences';
 import { useTheme } from '@/lib/client/theme';
 import { primeAudioContext } from '@/lib/audio/capture';
-import { describeMediaError, getMicrophoneStream, listAudioInputs, readMediaCapabilities, sourceHelpText, type MediaCapabilities } from '@/lib/audio/sources';
+import { describeMediaError, getMicrophoneStream, listAudioInputs, readMediaCapabilities, resolveSourceKind, sourceHelpText, type MediaCapabilities } from '@/lib/audio/sources';
 import { downloadText } from '@/lib/export/download';
 import { toSrt } from '@/lib/export/srt';
 import { toTxt, type TxtVariant } from '@/lib/export/txt';
@@ -104,7 +104,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const [theme, setTheme] = useTheme();
   const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, sttModel } = preferences;
   const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
-  const sourceKind = sourceAllowed(preferredSource, media) ? preferredSource : 'mic';
+  const sourceKind = resolveSourceKind(preferredSource, media);
   const sourceDowngraded = Boolean(media && preferredSource !== sourceKind);
   const inputHelp = sourceHelpText(sourceKind, media);
   const [deviceId, setDeviceId] = useState('');
@@ -572,8 +572,13 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
       <footer className="desk-footer shrink-0">
         <div className="desk-footer-inner">
           <p className="desk-footer-timer tabular-nums">{formatTimer(elapsedMs)}</p>
-          <div className={`meter desk-footer-meter mx-auto ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
-            <span style={{ width: `${meter}%` }} />
+          <div className="desk-footer-meter-wrap mx-auto flex flex-col items-center gap-1">
+            <div className={`meter desk-footer-meter ${session.levelAlert ? 'outline outline-1 outline-offset-2 outline-[#ff3b30]' : ''}`} role="meter" aria-label={session.levelAlert ? '입력 없음' : '입력 레벨'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}>
+              <span style={{ width: `${meter}%` }} />
+            </div>
+            <p className={`text-[10px] leading-none tabular-nums ${session.levelAlert ? 'text-record' : 'text-muted'}`}>
+              {live ? (session.levelAlert || meter < 2 ? '입력 무음' : `입력 ${meter}%`) : '입력 대기'}
+            </p>
           </div>
           <button
             type="button"

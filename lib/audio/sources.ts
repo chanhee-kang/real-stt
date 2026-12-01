@@ -23,12 +23,28 @@ export type MediaCapabilities = {
   secureMic: boolean;
   tabAudio: boolean;
   systemAudio: boolean;
+  /** True when tab works but full-desktop system loopback is unreliable (e.g. older macOS Chrome). */
+  preferTabForPlayback: boolean;
   fileCapture: boolean;
   displayNote: string | null;
   fileNote: string | null;
   micNote: string | null;
   platformNote: string | null;
 };
+
+export type DisplayCaptureInfo = {
+  requested: 'tab' | 'system';
+  surface: 'tab' | 'system';
+  fellBackToTab: boolean;
+};
+
+let lastDisplayCapture: DisplayCaptureInfo | null = null;
+
+export function consumeDisplayCaptureInfo(): DisplayCaptureInfo | null {
+  const info = lastDisplayCapture;
+  lastDisplayCapture = null;
+  return info;
+}
 
 export type MediaCapabilityInput = {
   userAgent?: string;
@@ -51,6 +67,13 @@ function isMacDesktop(userAgent: string, platform: string, ios: boolean): boolea
   return /Mac/i.test(platform) || /Macintosh|Mac OS X/i.test(userAgent);
 }
 
+function chromiumMajor(userAgent: string): number | null {
+  const match = userAgent.match(/(?:Chrome|Chromium|Edg|OPR)\/(\d+)/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function detectMediaCapabilities(input: MediaCapabilityInput = {}): MediaCapabilities {
   const userAgent = input.userAgent ?? '';
   const vendor = input.vendor ?? '';
@@ -62,26 +85,35 @@ export function detectMediaCapabilities(input: MediaCapabilityInput = {}): Media
     && !ios
     && !android;
   const safari = ios || (/Safari\//.test(userAgent) && /Apple/.test(vendor) && !/Chrome|Chromium|CriOS|FxiOS|Edg\/|EdgiOS|OPR\/|OPiOS/.test(userAgent));
+  const firefox = /Firefox\//.test(userAgent) && !ios;
   const secureMic = Boolean(input.secureContext && input.hasGetUserMedia);
   const hasDisplay = Boolean(input.secureContext && input.hasGetDisplayMedia);
-  // Tab + system loopback audio checkboxes are Chromium-desktop features.
-  const displayAudio = hasDisplay && chromiumDesktop;
-  const fileCapture = Boolean(input.hasCaptureStream) && !ios && !safari;
   const mac = isMacDesktop(userAgent, platform, ios);
+  const major = chromiumMajor(userAgent);
+  // Tab audio: Chromium desktop. System/loopback: Windows Chromium always; macOS needs Chrome 141+ (and macOS 14.2+).
+  const tabAudio = hasDisplay && chromiumDesktop;
+  const systemAudio = tabAudio && (!mac || (major != null && major >= 141));
+  const preferTabForPlayback = tabAudio && !systemAudio;
+  const fileCapture = Boolean(input.hasCaptureStream) && !ios && !safari;
   let displayNote: string | null = null;
   let platformNote: string | null = null;
   if (ios) {
-    displayNote = 'iPhone·iPad에서는 탭·시스템 오디오 공유를 지원하지 않습니다. 마이크만 사용할 수 있습니다.';
-  } else if (!displayAudio) {
+    displayNote = 'iPhone·iPad·Safari에서는 탭·시스템 오디오 공유 API가 없습니다. 마이크만 사용할 수 있습니다. 재생음은 Windows/macOS의 Chrome 또는 Edge에서 들으세요.';
+  } else if (safari || firefox) {
+    displayNote = 'Safari·Firefox는 탭·시스템 오디오 캡처를 지원하지 않습니다. Chrome 또는 Edge 데스크톱에서 열어 주세요.';
+  } else if (!tabAudio) {
     displayNote = DISPLAY_AUDIO_NOTE;
   }
-  if (mac && displayAudio) {
-    platformNote = 'macOS에서는 전체 화면 공유 + ‘시스템 오디오 공유’가 필요할 수 있습니다. 안 되면 설정 > 개인정보 보호에서 Chrome/Edge 화면 기록을 허용하거나, BlackHole 같은 가상 장치를 마이크로 쓰세요.';
+  if (mac && tabAudio && !systemAudio) {
+    platformNote = '이 macOS Chrome에서는 전체 화면 시스템 오디오가 불안정하거나 없습니다. 입력에서 ‘탭’을 고르고 재생 중인 Chrome 탭 + 탭 오디오 공유를 쓰세요. 시스템 루프백은 Chrome 141+ / macOS 14.2+ 또는 BlackHole→마이크가 필요합니다.';
+  } else if (mac && systemAudio) {
+    platformNote = 'macOS 시스템 오디오는 전체 화면 + ‘시스템 오디오 공유’가 필요합니다. 안 되면 ‘탭’ 오디오를 쓰거나 BlackHole을 마이크로 선택하세요.';
   }
   return {
     secureMic,
-    tabAudio: displayAudio,
-    systemAudio: displayAudio,
+    tabAudio,
+    systemAudio,
+    preferTabForPlayback,
     fileCapture,
     displayNote,
     fileNote: fileCapture ? null : FILE_CAPTURE_MESSAGE,
@@ -120,22 +152,6 @@ type TabCaptureConstraints = DisplayMediaStreamOptions & {
 
 function stopTracks(stream: MediaStream) {
   stream.getTracks().forEach((track) => track.stop());
-}
-
-/** Keep display video until Web Audio has latched the stream; then disable/stop it. */
-export function detachDisplayVideo(stream: MediaStream): void {
-  for (const track of stream.getVideoTracks()) {
-    try {
-      track.enabled = false;
-    } catch {
-      // ignore
-    }
-    try {
-      track.stop();
-    } catch {
-      // ignore
-    }
-  }
 }
 
 async function waitForUnmute(track: MediaStreamTrack, timeoutMs: number): Promise<void> {
@@ -335,12 +351,26 @@ export async function getSourceStream(
   if (kind === 'mic') return getMicrophoneStream(options.deviceId);
 
   if (kind === 'tab' || kind === 'system') {
-    const mode = kind === 'system' ? 'system' : 'tab';
-    const display = await captureDisplay(mode);
-    // Keep video tracks alive until createMediaStreamSource runs. Stopping them here
-    // is a Chromium silence quirk: audio stays "live" but MediaStreamSource gets zeros.
-    await requireLiveDisplayAudio(display, mode);
-    return display;
+    if (kind === 'tab') {
+      const display = await captureDisplay('tab');
+      await requireLiveDisplayAudio(display, 'tab');
+      lastDisplayCapture = { requested: 'tab', surface: 'tab', fellBackToTab: false };
+      return display;
+    }
+
+    // System/monitor first; if that share has no usable audio, prefer tab capture.
+    try {
+      const display = await captureDisplay('system');
+      await requireLiveDisplayAudio(display, 'system');
+      lastDisplayCapture = { requested: 'system', surface: 'system', fellBackToTab: false };
+      return display;
+    } catch (error) {
+      if (!(error instanceof SourceError) || error.code !== 'NO_SYSTEM_AUDIO') throw error;
+      const tab = await captureDisplay('tab');
+      await requireLiveDisplayAudio(tab, 'tab');
+      lastDisplayCapture = { requested: 'system', surface: 'tab', fellBackToTab: true };
+      return tab;
+    }
   }
 
   const video = options.video as CapturableVideo | null | undefined;
@@ -373,20 +403,36 @@ export function describeMediaError(error: unknown): string {
   return '오디오 입력을 시작하지 못했습니다.';
 }
 
+export function resolveSourceKind(preferred: SourceKind, media: MediaCapabilities | null): SourceKind {
+  if (!media) return preferred;
+  if (preferred === 'dual') {
+    if (media.systemAudio) return 'dual';
+    if (media.tabAudio) return 'tab';
+    return 'mic';
+  }
+  if (preferred === 'system') {
+    if (media.systemAudio) return 'system';
+    if (media.tabAudio) return 'tab';
+    return 'mic';
+  }
+  if (preferred === 'tab') return media.tabAudio ? 'tab' : 'mic';
+  return preferred;
+}
+
 export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null): string | null {
   if (kind === 'mic') {
-    return '마이크만 듣습니다. 노트북 스피커·유튜브·회의 앱 재생음은 ‘시스템’ 또는 ‘탭’을 선택하세요.';
+    return '마이크만 듣습니다. 노트북 스피커·유튜브·회의 앱 재생음은 Chrome/Edge에서 ‘시스템’ 또는 ‘탭’을 선택하세요.';
   }
   if (kind === 'tab') {
-    return '녹음 시작 시 공유 창이 바로 열립니다. Chrome 탭을 고르고 ‘탭 오디오 공유’를 켜세요.';
+    return '녹음 시작 시 공유 창이 바로 열립니다. 소리가 나는 Chrome 탭을 고르고 ‘탭 오디오 공유’를 켜세요.';
   }
   if (kind === 'system') {
-    if (media && !media.systemAudio) return media.displayNote;
-    return '녹음 시작 시 공유 창이 바로 열립니다. ‘전체 화면’을 고르고 ‘시스템 오디오 공유’를 켜세요. 창만 고르면 재생음이 안 들어옵니다.';
+    if (media && !media.systemAudio) return media.platformNote || media.displayNote;
+    return '녹음 시작 시 공유 창이 바로 열립니다. Windows Chrome/Edge: ‘전체 화면’ + ‘시스템 오디오 공유’. 오디오가 없으면 탭 공유로 이어집니다.';
   }
   if (kind === 'dual') {
-    if (media && !media.systemAudio) return media.displayNote;
-    return '녹음 시작 시 시스템 공유 창이 먼저 열립니다. 전체 화면 + 시스템 오디오를 켠 뒤 마이크를 허용하세요. 나와 상대로 따로 표시됩니다.';
+    if (media && !media.systemAudio) return media.platformNote || media.displayNote;
+    return '녹음 시작 시 시스템 공유 창이 먼저 열립니다. 전체 화면 + 시스템 오디오를 켠 뒤 마이크를 허용하세요.';
   }
   return null;
 }
