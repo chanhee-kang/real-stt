@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { CaptionPopout } from '@/components/caption-popout';
 import { FileStage } from '@/components/file-stage';
 import { LatencyOverlay } from '@/components/latency-overlay';
 import { ShareGuide } from '@/components/share-guide';
@@ -76,15 +77,6 @@ function subscribeToLocation(onStoreChange: () => void): () => void {
 
 type Stage = 'empty' | 'listening' | 'reconnecting' | 'error' | 'reading';
 
-type NoteItem = {
-  id: string;
-  sourceKind: string;
-  startedAt: string;
-  endedAt: string | null;
-  audioSeconds: number | null;
-  preview: string | null;
-};
-
 function formatTimer(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
@@ -92,16 +84,6 @@ function formatTimer(ms: number): string {
   const seconds = total % 60;
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
-}
-
-function formatNoteWhen(iso: string): string {
-  return new Intl.DateTimeFormat('ko-KR', {
-    timeZone: 'Asia/Seoul',
-    month: 'long',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso));
 }
 
 function subscribeMedia(): () => void {
@@ -113,12 +95,6 @@ function sourceAllowed(kind: SourceKind, media: MediaCapabilities | null): boole
   if (kind === 'tab') return media.tabAudio;
   if (kind === 'system' || kind === 'dual') return media.systemAudio;
   return true;
-}
-
-function noteLabel(note: NoteItem): string {
-  const text = note.preview?.trim();
-  if (!text) return formatNoteWhen(note.startedAt);
-  return text.length > 28 ? `${text.slice(0, 28)}…` : text;
 }
 
 export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeScreenProps) {
@@ -139,10 +115,8 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const [showLatency, setShowLatency] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [codecError, setCodecError] = useState<string | null>(null);
-  const [notesOpen, setNotesOpen] = useState(false);
   const [deviceNote, setDeviceNote] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null | undefined>(undefined);
-  const [notes, setNotes] = useState<NoteItem[]>([]);
   const [elapsedExtra, setElapsedExtra] = useState(0);
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -219,27 +193,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
     return () => window.removeEventListener('auth-changed', onAuth);
   }, []);
 
-  useEffect(() => {
-    if (!notesOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setNotesOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [notesOpen]);
-
   const live = session.phase === 'live' || session.phase === 'starting';
-
-  useEffect(() => {
-    if (!email) return;
-    const load = async () => {
-      const response = await fetch('/api/sessions', { cache: 'no-store' });
-      if (!response.ok) return;
-      const body = await response.json() as { notes?: NoteItem[] };
-      setNotes(body.notes ?? []);
-    };
-    void load();
-  }, [email, session.phase, session.noteId]);
 
   useEffect(() => {
     if (!live) return;
@@ -261,8 +215,6 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const elapsedMs = live
     ? session.recordedSeconds * 1000 + elapsedExtra
     : session.recordedSeconds * 1000;
-  const visibleNotes = email ? notes : [];
-
   const refreshDevices = async () => {
     try {
       const probe = await getMicrophoneStream();
@@ -306,8 +258,6 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
     void session.start();
   };
 
-  const currentNote = visibleNotes.find((note) => note.id === session.noteId);
-  const noteTitle = currentNote ? noteLabel(currentNote) : '새 노트';
   const activity = activityOf(session.phase, session.connection);
   const chipLabel = activity === 'idle' || activity === 'error'
     ? CONNECTION_LABEL[session.connection]
@@ -336,104 +286,43 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
     </details>
   );
 
+  const logout = () => {
+    void fetch('/api/auth/logout', { method: 'POST' }).then(() => {
+      window.dispatchEvent(new Event('auth-changed'));
+      router.push('/');
+    });
+  };
+
   return (
-    <div className="desk flex h-dvh min-h-0 w-full overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
-      {notesOpen && (
-        <button
-          type="button"
-          className="fixed inset-0 z-30 bg-ink/40 md:hidden"
-          aria-label="노트 목록 닫기"
-          onClick={() => setNotesOpen(false)}
-        />
-      )}
-      <aside className={`desk-drawer ${notesOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-40 h-dvh w-[min(18.5rem,88vw)] flex-col bg-paper pt-[env(safe-area-inset-top)] md:static md:flex md:h-auto md:w-[280px] md:pt-0`}>
-        <div className="flex items-center justify-between px-4 pb-2 pt-4">
-          <p className="text-base font-medium tracking-tight">실시간 번역</p>
-          <button type="button" className="h-11 px-2 text-sm text-muted md:hidden" onClick={() => setNotesOpen(false)}>
-            닫기
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          {!email && email !== undefined && (
-            <p className="px-3 py-2 text-sm text-muted">로그인하면 노트가 남습니다.</p>
-          )}
-          {email && visibleNotes.length === 0 && (
-            <p className="px-3 py-2 text-sm text-muted">아직 노트가 없습니다.</p>
-          )}
-          <ul>
-            {visibleNotes.map((note) => {
-              const selected = note.id === session.noteId;
-              return (
-                <li key={note.id}>
-                  <button
-                    type="button"
-                    disabled={live}
-                    onClick={() => {
-                      setNotesOpen(false);
-                      void session.openNote(note.id);
-                    }}
-                    className={`note-item ${selected ? 'is-selected' : ''}`}
-                  >
-                    <span className="block truncate text-sm text-ink">{noteLabel(note)}</span>
-                    <span className="mt-0.5 block text-xs text-muted">{formatNoteWhen(note.startedAt)}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-        <div className="flex flex-col gap-2 border-t border-line px-5 py-4 text-sm">
-          <button
-            type="button"
-            aria-pressed={theme === 'dark'}
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="w-fit text-ink"
-          >
-            {theme === 'dark' ? '라이트 모드' : '다크 모드'}
-          </button>
-          <a href="/glossary" className="text-ink">용어집</a>
-          {email ? (
-            <>
-              <span className="truncate text-xs text-muted">{email}</span>
-              <button
-                type="button"
-                className="w-fit text-muted"
-                onClick={() => {
-                  void fetch('/api/auth/logout', { method: 'POST' }).then(() => {
-                    window.dispatchEvent(new Event('auth-changed'));
-                    router.push('/');
-                  });
-                }}
-              >
-                로그아웃
-              </button>
-            </>
-          ) : (
-            <a href="/login" className="text-ink">로그인</a>
-          )}
-        </div>
-      </aside>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="desk flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-paper pt-[env(safe-area-inset-top)] text-ink">
       <header className="desk-bar">
-        <button
-          type="button"
-          className="grid h-11 w-11 shrink-0 place-items-center md:hidden"
-          aria-label="노트 목록"
-          aria-expanded={notesOpen}
-          onClick={() => setNotesOpen(true)}
-        >
-          <span className="flex flex-col gap-1" aria-hidden="true">
-            <span className="block h-0.5 w-4 rounded-full bg-ink" />
-            <span className="block h-0.5 w-4 rounded-full bg-ink" />
-            <span className="block h-0.5 w-4 rounded-full bg-ink" />
-          </span>
-        </button>
-        <div className="min-w-0 flex-1">
-          <h1 className="desk-title">{noteTitle}</h1>
+        <div className="min-w-0">
+          <h1 className="desk-title">실시간 번역</h1>
         </div>
         <span className={`status-chip is-${activity === 'idle' ? (session.connection === 'error' || session.connection === 'suspended' || session.connection === 'needs-login' ? 'error' : 'idle') : activity}`} role="status">
           {chipLabel}
         </span>
+        <CaptionPopout
+          segments={segments}
+          mode={displayMode}
+          fontSize={fontSize}
+          theme={theme}
+          onRetry={session.retrySegment}
+        />
+        <button
+          type="button"
+          className="desk-link"
+          aria-pressed={theme === 'dark'}
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        >
+          {theme === 'dark' ? '라이트' : '다크'}
+        </button>
+        <a href="/glossary" className="desk-link">용어집</a>
+        {email ? (
+          <button type="button" className="desk-link" onClick={logout}>로그아웃</button>
+        ) : (
+          <a href="/login" className="desk-link">로그인</a>
+        )}
         {exportMenu()}
       </header>
       {showBanner && (
@@ -672,7 +561,6 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
       </footer>
       {session.guide && <ShareGuide kind={session.guide} onClose={session.clearGuide} />}
       {latencyTools && showLatency && <LatencyOverlay samples={session.samples} onClose={() => setShowLatency(false)} />}
-      </div>
     </div>
   );
 }

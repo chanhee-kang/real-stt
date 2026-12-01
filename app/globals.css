@@ -363,13 +363,38 @@ select.underline-control {
 
 .desk-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.35rem 0.5rem;
   min-height: 4rem;
   padding: 0.5rem 1rem;
   background: var(--color-paper);
   box-shadow: var(--shadow-1);
   z-index: 2;
+}
+
+.desk-link {
+  border: 0;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 0.8125rem;
+  line-height: 2.5rem;
+  padding: 0 0.35rem;
+  white-space: nowrap;
+}
+
+.caption-opacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.caption-opacity input {
+  width: 5.5rem;
+  accent-color: var(--color-primary);
 }
 
 .desk-title {
@@ -382,14 +407,111 @@ select.underline-control {
   white-space: nowrap;
 }
 
-.desk-drawer {
-  background: var(--color-paper);
-  box-shadow: var(--shadow-1);
-}
-
 .desk-footer {
   background: var(--color-paper);
   box-shadow: 0 -1px 3px rgb(0 0 0 / 12%);
+}
+
+.caption-overlay {
+  position: fixed;
+  z-index: 50;
+  right: 1rem;
+  bottom: 7.5rem;
+  width: min(34rem, calc(100vw - 2rem));
+  height: min(18rem, 46vh);
+  overflow: hidden;
+  border-radius: 1rem;
+  box-shadow: var(--shadow-2);
+}
+
+.caption-float {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  color: #fff;
+  padding: 0.75rem 1rem 0.85rem;
+}
+
+.caption-float-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.45rem;
+}
+
+.caption-float-bar strong {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.caption-opacity.is-on-dark {
+  color: rgb(255 255 255 / 78%);
+}
+
+.caption-opacity.is-on-dark input {
+  accent-color: #fff;
+}
+
+.caption-float-close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 0.8125rem;
+}
+
+.caption-float-lines {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.caption-float-empty,
+.caption-float-note {
+  color: rgb(255 255 255 / 78%);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.caption-float-note {
+  margin-top: 0.45rem;
+}
+
+.caption-float-line {
+  padding-bottom: 0.85rem;
+  line-height: 1.45;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 75%);
+}
+
+.caption-float-speaker,
+.caption-float-line .is-partial {
+  color: rgb(255 255 255 / 74%);
+  font-size: 0.82em;
+}
+
+.caption-float-line .is-partial {
+  font-style: italic;
+}
+
+.caption-float-line .is-translation {
+  margin-top: 0.2rem;
+  color: #fff;
+  font-size: 1.05em;
+  font-weight: 500;
+}
+
+.caption-float-line .is-failed {
+  color: #ffb4b0;
+  font-size: 0.75rem;
+}
+
+.caption-float-line .is-failed button {
+  margin-left: 0.5rem;
+  border: 0;
+  background: transparent;
+  color: #fff;
 }
 
 .note-item {
