@@ -346,13 +346,15 @@ select.underline-control {
 
 .record-button {
   display: grid;
-  width: 4.5rem;
-  height: 4.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
   place-items: center;
   border: 0;
   border-radius: 999px;
   background: var(--color-record);
   color: white;
+  font-size: 0.875rem;
+  line-height: 1;
 }
 
 .record-button:disabled {
@@ -384,7 +386,7 @@ select.underline-control {
 }
 
 .is-recording {
-  box-shadow: 0 0 0 10px color-mix(in srgb, var(--color-record) 22%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-record) 22%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -394,7 +396,7 @@ select.underline-control {
 }
 
 @keyframes record-pulse {
-  50% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--color-record) 8%, transparent); }
+  50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--color-record) 8%, transparent); }
 }
 
 @media (max-width: 767px) {

@@ -108,6 +108,7 @@ export function useLiveSession(options: LiveSessionOptions) {
   const partialStableRef = useRef(new Map<string, { text: string; at: number }>());
   const speechRef = useRef(new Map<string, SpeechClock>());
   const sessionIdRef = useRef<string | null>(null);
+  const noteEpochRef = useRef(0);
   const localOnlyRef = useRef(false);
   const endedRef = useRef(true);
   const restoredRef = useRef(false);
@@ -556,19 +557,21 @@ export function useLiveSession(options: LiveSessionOptions) {
     restoredRef.current = true;
     const sessionId = localStorage.getItem(SESSION_KEY);
     if (!sessionId) return;
+    const epoch = noteEpochRef.current;
     const restore = async () => {
       const [sessionResponse, segmentResponse] = await Promise.all([
         fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' }),
         fetch(`/api/sessions/${sessionId}/segments`, { cache: 'no-store' }),
       ]);
+      if (epoch !== noteEpochRef.current || activeRef.current) return;
       if (!sessionResponse.ok || !segmentResponse.ok) return;
-      if (activeRef.current) return;
       const session = await sessionResponse.json() as {
         startedAt: string;
         endedAt: string | null;
         audioSeconds: number | null;
       };
       const body = await segmentResponse.json() as { segments?: Segment[] };
+      if (epoch !== noteEpochRef.current || activeRef.current) return;
       const segments = (body.segments ?? []).filter((segment) => segment.status !== 'partial');
       rememberSession(sessionId, Boolean(session.endedAt));
       useSegmentStore.getState().hydrate(segments);
@@ -736,6 +739,8 @@ export function useLiveSession(options: LiveSessionOptions) {
 
     phaseRef.current = 'starting';
     setPhase('starting');
+    const epoch = noteEpochRef.current;
+    const cancelled = () => epoch !== noteEpochRef.current;
     const dual = settings.sourceKind === 'dual';
     const plans: Array<Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>> = dual
       ? [
@@ -750,15 +755,36 @@ export function useLiveSession(options: LiveSessionOptions) {
       }];
 
     const opened: MediaStream[] = [];
+    const abandon = () => {
+      const ownsLanes = lanesRef.current.some((lane) => lane.stream != null && opened.includes(lane.stream));
+      opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
+      if (!ownsLanes) return;
+      releaseFileBinding();
+      releaseLanes();
+      clearTimers();
+      markPaused();
+      activeRef.current = false;
+      stoppingRef.current = false;
+      void parkAudioContext();
+    };
     try {
       for (const plan of plans) {
         const stream = await getSourceStream(plan.sourceKind, {
           deviceId: plan.sourceKind === 'mic' ? settings.deviceId || undefined : undefined,
           video: options.videoRef.current,
         });
+        if (cancelled()) {
+          stream.getTracks().forEach((track) => track.stop());
+          abandon();
+          return;
+        }
         opened.push(stream);
       }
     } catch (cause) {
+      if (cancelled()) {
+        abandon();
+        return;
+      }
       opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
       const video = options.videoRef.current;
       if (settings.sourceKind === 'file' && video && !video.paused) video.pause();
@@ -775,6 +801,10 @@ export function useLiveSession(options: LiveSessionOptions) {
 
     let glossaryResponse: Response;
     try {
+    if (cancelled()) {
+      abandon();
+      return;
+    }
     const continuing = Boolean(sessionIdRef.current) && !endedRef.current;
     const localFallback = '데이터베이스에 저장하지 않고 이 브라우저에서만 녹음합니다. 노트를 남기려면 Vercel의 DATABASE_URL을 확인하세요.';
     const sessionResponse = continuing
@@ -791,6 +821,10 @@ export function useLiveSession(options: LiveSessionOptions) {
       });
     glossaryResponse = await fetch('/api/glossary');
 
+    if (cancelled()) {
+      abandon();
+      return;
+    }
     if (sessionResponse && !sessionResponse.ok) {
       const body = await sessionResponse.json().catch(() => ({})) as { error?: string; message?: string };
       const databaseDown = sessionResponse.status >= 500
@@ -810,6 +844,10 @@ export function useLiveSession(options: LiveSessionOptions) {
         setError(body.message || '세션을 시작하지 못했습니다.');
         return;
       }
+    }
+    if (cancelled()) {
+      abandon();
+      return;
     }
     if (!continuing) {
       const sessionBody = sessionResponse?.ok
@@ -835,6 +873,10 @@ export function useLiveSession(options: LiveSessionOptions) {
       keytermsRef.current = (glossary.items ?? []).filter((item) => item.keyterm).map((item) => item.src);
     } else {
       keytermsRef.current = [];
+    }
+    if (cancelled()) {
+      abandon();
+      return;
     }
 
     activeRef.current = true;
@@ -868,6 +910,10 @@ export function useLiveSession(options: LiveSessionOptions) {
       const audioTrack = stream?.getAudioTracks()[0];
       if (audioTrack) audioTrack.onended = () => { void stopRef.current(); };
       let levelSentAt = 0;
+      if (cancelled()) {
+        abandon();
+        return;
+      }
       lane.capture = await startCapture(stream as MediaStream, {
         onChunk: (audioBase64, durationMs) => {
           if (pausedRef.current && lane.sourceKind === 'file') return;
@@ -935,9 +981,16 @@ export function useLiveSession(options: LiveSessionOptions) {
     for (const lane of lanes) {
       const scribe = bindLane(lane);
       await scribe.start();
-      if (!activeRef.current) return;
+      if (cancelled() || !activeRef.current) {
+        abandon();
+        return;
+      }
     }
     } catch (cause) {
+      if (cancelled()) {
+        abandon();
+        return;
+      }
       releaseFileBinding();
       releaseLanes();
       clearTimers();
@@ -947,6 +1000,10 @@ export function useLiveSession(options: LiveSessionOptions) {
       setPhase('idle');
       void parkAudioContext();
       setError(describeMediaError(cause));
+      return;
+    }
+    if (cancelled()) {
+      abandon();
       return;
     }
     if (connectionRef.current === 'error' || connectionRef.current === 'needs-login') {
@@ -983,6 +1040,10 @@ export function useLiveSession(options: LiveSessionOptions) {
     phaseRef.current = 'live';
     setPhase('live');
     } catch (cause) {
+      if (cancelled()) {
+        abandon();
+        return;
+      }
       opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
       releaseFileBinding();
       releaseLanes();
@@ -996,8 +1057,12 @@ export function useLiveSession(options: LiveSessionOptions) {
     }
   };
 
-  const newNote = () => {
-    if (phaseRef.current === 'live' || phaseRef.current === 'starting' || phaseRef.current === 'stopping') return;
+  const clearWorkspace = () => {
+    queue().cancelAll();
+    clearPending();
+    recentCommitRef.current.clear();
+    partialStableRef.current.clear();
+    draftsRef.current.clear();
     sessionIdRef.current = null;
     localOnlyRef.current = false;
     endedRef.current = true;
@@ -1005,29 +1070,46 @@ export function useLiveSession(options: LiveSessionOptions) {
     setNoteId(null);
     setRecordedSeconds(0);
     setSessionStartedAt(null);
+    setSamples([]);
     setConnection('idle');
     connectionRef.current = 'idle';
     setConnectionDetail(null);
     setNotice(null);
     setError(null);
+    setLevel(0);
+    setLevelAlert(false);
+    levelAlertRef.current = false;
     audioClockRef.current = { accumulatedMs: 0, runningSince: null };
     useSegmentStore.getState().reset();
+    phaseRef.current = 'idle';
+    setPhase('idle');
+    void parkAudioContext();
+  };
+
+  const newNote = async () => {
+    noteEpochRef.current += 1;
+    const epoch = noteEpochRef.current;
+    if (activeRef.current && !stoppingRef.current) await stop();
+    if (epoch !== noteEpochRef.current) return;
+    clearWorkspace();
   };
 
   const openNote = async (sessionId: string) => {
     if (phaseRef.current === 'live' || phaseRef.current === 'starting' || phaseRef.current === 'stopping') return;
+    const epoch = noteEpochRef.current;
     const [sessionResponse, segmentResponse] = await Promise.all([
       fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' }),
       fetch(`/api/sessions/${sessionId}/segments`, { cache: 'no-store' }),
     ]);
+    if (epoch !== noteEpochRef.current || activeRef.current) return;
     if (!sessionResponse.ok || !segmentResponse.ok) return;
-    if (activeRef.current) return;
     const loaded = await sessionResponse.json() as {
       startedAt: string;
       endedAt: string | null;
       audioSeconds: number | null;
     };
     const body = await segmentResponse.json() as { segments?: Segment[] };
+    if (epoch !== noteEpochRef.current || activeRef.current) return;
     const segments = (body.segments ?? []).filter((segment) => segment.status !== 'partial');
     rememberSession(sessionId, Boolean(loaded.endedAt));
     useSegmentStore.getState().hydrate(segments);
