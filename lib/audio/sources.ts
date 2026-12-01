@@ -340,6 +340,66 @@ function fileAudioStream(video: CapturableVideo): MediaStream {
   }
 }
 
+export type RecordDisplayAudio = {
+  stream: MediaStream;
+  surface: 'system' | 'tab';
+  fellBackToTab: boolean;
+};
+
+export type RecordDisplayPrefer = 'system' | 'tab';
+
+/**
+ * Always open the share picker on capable Chromium desktops (record-start auto-share).
+ * Returns null when display audio APIs are unavailable. Throws SHARE_CANCELLED when the
+ * user dismisses the picker so callers can fall back to mic with clear UX.
+ */
+export async function promptRecordDisplayAudio(
+  prefer: RecordDisplayPrefer = 'system',
+): Promise<RecordDisplayAudio | null> {
+  const support = readMediaCapabilities();
+  if (!support.tabAudio && !support.systemAudio) return null;
+
+  const wantSystem = prefer === 'system' && support.systemAudio;
+  const wantTab = support.tabAudio;
+  try {
+    if (wantSystem) {
+      try {
+        const display = await captureDisplay('system');
+        await requireLiveDisplayAudio(display, 'system');
+        lastDisplayCapture = { requested: 'system', surface: 'system', fellBackToTab: false };
+        return { stream: display, surface: 'system', fellBackToTab: false };
+      } catch (error) {
+        if (!(error instanceof SourceError) || error.code !== 'NO_SYSTEM_AUDIO') throw error;
+        // Monitor share without audio → offer tab next (still a picker).
+      }
+    }
+    if (!wantTab) {
+      throw new SourceError(
+        'NO_SYSTEM_AUDIO',
+        '시스템 오디오가 공유되지 않았습니다. 전체 화면 + ‘시스템 오디오 공유’를 켠 뒤 다시 시도하세요.',
+      );
+    }
+    const tab = await captureDisplay('tab');
+    await requireLiveDisplayAudio(tab, 'tab');
+    lastDisplayCapture = {
+      requested: wantSystem ? 'system' : 'tab',
+      surface: 'tab',
+      fellBackToTab: wantSystem,
+    };
+    return { stream: tab, surface: 'tab', fellBackToTab: wantSystem };
+  } catch (error) {
+    if (error instanceof SourceError && error.code === 'DISPLAY_MEDIA_UNSUPPORTED') return null;
+    if (error instanceof SourceError && error.code === 'SHARE_CANCELLED') throw error;
+    if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) {
+      throw new SourceError(
+        'SHARE_CANCELLED',
+        '화면 공유를 취소했습니다. 마이크로만 녹음합니다.',
+      );
+    }
+    throw error;
+  }
+}
+
 export async function getSourceStream(
   kind: SourceKind,
   options: { deviceId?: string; video?: HTMLVideoElement | null } = {},
@@ -351,26 +411,11 @@ export async function getSourceStream(
   if (kind === 'mic') return getMicrophoneStream(options.deviceId);
 
   if (kind === 'tab' || kind === 'system') {
-    if (kind === 'tab') {
-      const display = await captureDisplay('tab');
-      await requireLiveDisplayAudio(display, 'tab');
-      lastDisplayCapture = { requested: 'tab', surface: 'tab', fellBackToTab: false };
-      return display;
+    const prompted = await promptRecordDisplayAudio(kind === 'tab' ? 'tab' : 'system');
+    if (!prompted) {
+      throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', readMediaCapabilities().displayNote || DISPLAY_AUDIO_NOTE);
     }
-
-    // System/monitor first; if that share has no usable audio, prefer tab capture.
-    try {
-      const display = await captureDisplay('system');
-      await requireLiveDisplayAudio(display, 'system');
-      lastDisplayCapture = { requested: 'system', surface: 'system', fellBackToTab: false };
-      return display;
-    } catch (error) {
-      if (!(error instanceof SourceError) || error.code !== 'NO_SYSTEM_AUDIO') throw error;
-      const tab = await captureDisplay('tab');
-      await requireLiveDisplayAudio(tab, 'tab');
-      lastDisplayCapture = { requested: 'system', surface: 'tab', fellBackToTab: true };
-      return tab;
-    }
+    return prompted.stream;
   }
 
   const video = options.video as CapturableVideo | null | undefined;
@@ -420,19 +465,24 @@ export function resolveSourceKind(preferred: SourceKind, media: MediaCapabilitie
 }
 
 export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null): string | null {
+  const shareHint = media && !media.tabAudio && !media.systemAudio
+    ? (media.displayNote || DISPLAY_AUDIO_NOTE)
+    : '녹음 시작마다 화면·오디오 공유 창이 열립니다. 공유를 취소하면 마이크로만 녹음합니다.';
   if (kind === 'mic') {
-    return '마이크만 듣습니다. 노트북 스피커·유튜브·회의 앱 재생음은 Chrome/Edge에서 ‘시스템’ 또는 ‘탭’을 선택하세요.';
+    if (media && !media.tabAudio && !media.systemAudio) return media.displayNote;
+    return `${shareHint} 공유 오디오가 있으면 재생음도 함께 듣습니다.`;
   }
   if (kind === 'tab') {
-    return '녹음 시작 시 공유 창이 바로 열립니다. 소리가 나는 Chrome 탭을 고르고 ‘탭 오디오 공유’를 켜세요.';
+    if (media && !media.tabAudio) return media.displayNote;
+    return `${shareHint} 소리가 나는 Chrome 탭 + ‘탭 오디오 공유’를 켜세요.`;
   }
   if (kind === 'system') {
-    if (media && !media.systemAudio) return media.platformNote || media.displayNote;
-    return '녹음 시작 시 공유 창이 바로 열립니다. Windows Chrome/Edge: ‘전체 화면’ + ‘시스템 오디오 공유’. 오디오가 없으면 탭 공유로 이어집니다.';
+    if (media && !media.systemAudio && !media.tabAudio) return media.platformNote || media.displayNote;
+    return `${shareHint} Windows Chrome/Edge는 ‘전체 화면’ + ‘시스템 오디오 공유’를 권장합니다.`;
   }
   if (kind === 'dual') {
-    if (media && !media.systemAudio) return media.platformNote || media.displayNote;
-    return '녹음 시작 시 시스템 공유 창이 먼저 열립니다. 전체 화면 + 시스템 오디오를 켠 뒤 마이크를 허용하세요.';
+    if (media && !media.systemAudio && !media.tabAudio) return media.platformNote || media.displayNote;
+    return `${shareHint} 공유(상대) 후 마이크(나)를 허용하면 따로 표시됩니다.`;
   }
   return null;
 }

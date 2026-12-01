@@ -29,7 +29,7 @@ export function ShareGuide({ kind, onClose }: ShareGuideProps) {
         {kind === 'system' && <SystemGuide platform={platform} />}
         {kind === 'browser' && (
           <p className="mt-3 text-sm leading-6 text-ink/80">
-            Safari·Firefox·iPhone·iPad에서는 탭·시스템 오디오 API가 없어 마이크만 됩니다. 노트북 재생음·회의 앱 소리는 Windows/macOS의 Chrome 또는 Edge에서 ‘시스템’ 또는 ‘탭’으로 들으세요.
+            Safari·Firefox·iPhone·iPad에서는 탭·시스템 오디오 API가 없어 녹음이 마이크로만 진행됩니다. 노트북 재생음·회의 앱 소리는 Windows/macOS의 Chrome 또는 Edge에서 녹음을 누르면 바로 열리는 공유 창으로 들으세요.
           </p>
         )}
         <button type="button" onClick={onClose} className="solid mt-6 min-h-11 w-full touch-manipulation sm:w-auto">
@@ -70,9 +70,9 @@ function SystemGuide({ platform }: { platform: string }) {
   return (
     <div className="mt-4 space-y-3 text-sm leading-6 text-ink/80">
       <p>
-        녹음을 누르면 공유 창이 바로 열립니다. 노트북 스피커·Zoom·Teams·로컬 동영상 재생음을 들으려면
+        녹음을 누를 때마다 공유 창이 열립니다. 노트북 스피커·Zoom·Teams·로컬 동영상 재생음을 들으려면
         전체 화면을 고르고 시스템 오디오 공유를 켜세요. 창만 고르면 스피커 소리가 안 들어옵니다.
-        영상 트랙은 받은 뒤 바로 끄고 소리만 전사합니다.
+        공유를 취소하면 마이크로만 녹음합니다. 영상 트랙은 받은 뒤 바로 끄고 소리만 전사합니다.
       </p>
       <div className="border border-line p-4 text-ink">
         <p className="text-sm font-medium">공유할 항목 선택</p>

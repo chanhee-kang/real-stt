@@ -5,7 +5,15 @@ import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { ensureAudioContextRunning, parkAudioContext, primeAudioContext, startCapture, type CaptureHandle } from '@/lib/audio/capture';
 import { createRingBuffer, type RingBuffer } from '@/lib/audio/ringBuffer';
-import { consumeDisplayCaptureInfo, describeMediaError, getSourceStream, SourceError } from '@/lib/audio/sources';
+import {
+  consumeDisplayCaptureInfo,
+  describeMediaError,
+  getMicrophoneStream,
+  getSourceStream,
+  promptRecordDisplayAudio,
+  readMediaCapabilities,
+  SourceError,
+} from '@/lib/audio/sources';
 import type { LatencySample } from '@/lib/metrics/stats';
 import { cleanTranslation } from '@/lib/translate/clean';
 import { createTranslateQueue, type TranslateQueue } from '@/lib/translate/queue';
@@ -818,19 +826,10 @@ export function useLiveSession(options: LiveSessionOptions) {
     const epoch = noteEpochRef.current;
     const cancelled = () => epoch !== noteEpochRef.current;
     const dual = settings.sourceKind === 'dual';
-    // System/tab first so the record click immediately opens getDisplayMedia (required picker
-    // only). Mic follows for dual so a mic cancel never blocks the share prompt.
-    const plans: Array<Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>> = dual
-      ? [
-        { role: 'other', sourceKind: 'system', fixedSpeaker: '상대', diarize: false },
-        { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
-      ]
-      : [{
-        role: 'single',
-        sourceKind: settings.sourceKind as CaptureKind,
-        fixedSpeaker: null,
-        diarize: settings.sttModel === 'scribe_v2_realtime' ? false : settings.diarize,
-      }];
+    const fileMode = settings.sourceKind === 'file';
+    const singleDiarize = settings.sttModel === 'scribe_v2_realtime' ? false : settings.diarize;
+    type LanePlan = Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>;
+    let plans: LanePlan[] = [];
 
     const opened: MediaStream[] = [];
     const abandon = () => {
@@ -846,25 +845,109 @@ export function useLiveSession(options: LiveSessionOptions) {
       void parkAudioContext();
     };
     try {
-      for (const plan of plans) {
-        const stream = await getSourceStream(plan.sourceKind, {
-          deviceId: plan.sourceKind === 'mic' ? settings.deviceId || undefined : undefined,
-          video: options.videoRef.current,
-        });
+      if (fileMode) {
+        plans = [{
+          role: 'single',
+          sourceKind: 'file',
+          fixedSpeaker: null,
+          diarize: singleDiarize,
+        }];
+        const stream = await getSourceStream('file', { video: options.videoRef.current });
         if (cancelled()) {
           stream.getTracks().forEach((track) => track.stop());
           abandon();
           return;
         }
-        // Share picker often suspends AudioContext; resume before wiring MediaStreamSource.
-        if (plan.sourceKind === 'system' || plan.sourceKind === 'tab') {
-          await ensureAudioContextRunning();
-          const displayInfo = consumeDisplayCaptureInfo();
-          if (displayInfo?.fellBackToTab) {
-            setNotice('시스템 오디오 대신 탭 오디오로 연결했습니다. 공유 창에서 소리가 나는 탭 + ‘탭 오디오 공유’를 확인하세요.');
-          }
-        }
         opened.push(stream);
+      } else {
+        // Every non-file record start opens getDisplayMedia on capable browsers (RST-33).
+        // Mic-only is the fallback when share is unsupported or cancelled — never skip the picker.
+        const media = readMediaCapabilities();
+        const prefer = settings.sourceKind === 'tab' || (media.preferTabForPlayback && settings.sourceKind !== 'system')
+          ? 'tab' as const
+          : 'system' as const;
+        let displayStream: MediaStream | null = null;
+        let displaySurface: 'system' | 'tab' | null = null;
+        let micFallbackNotice: string | null = null;
+
+        if (media.tabAudio || media.systemAudio) {
+          try {
+            const prompted = await promptRecordDisplayAudio(prefer);
+            if (prompted) {
+              displayStream = prompted.stream;
+              displaySurface = prompted.surface;
+              await ensureAudioContextRunning();
+              const displayInfo = consumeDisplayCaptureInfo();
+              if (displayInfo?.fellBackToTab) {
+                setNotice('시스템 오디오 대신 탭 오디오로 연결했습니다. 공유 창에서 소리가 나는 탭 + ‘탭 오디오 공유’를 확인하세요.');
+              } else if (settings.sourceKind === 'mic') {
+                setNotice(
+                  prompted.surface === 'tab'
+                    ? '화면 공유(탭 오디오)로 재생음을 듣습니다. 공유를 끄면 마이크로 전환하려면 녹음을 다시 시작하세요.'
+                    : '화면 공유(시스템 오디오)로 재생음을 듣습니다. 공유를 끄면 마이크로 전환하려면 녹음을 다시 시작하세요.',
+                );
+              }
+            } else {
+              micFallbackNotice = media.displayNote
+                || '이 브라우저에서는 화면·오디오 공유를 열 수 없습니다. 마이크로만 녹음합니다.';
+            }
+          } catch (cause) {
+            if (cause instanceof SourceError && cause.code === 'SHARE_CANCELLED') {
+              micFallbackNotice = cause.message;
+            } else {
+              throw cause;
+            }
+          }
+        } else {
+          micFallbackNotice = media.displayNote
+            || '이 브라우저에서는 탭·시스템 오디오를 쓸 수 없습니다. 마이크로만 녹음합니다.';
+        }
+
+        if (cancelled()) {
+          displayStream?.getTracks().forEach((track) => track.stop());
+          abandon();
+          return;
+        }
+
+        if (displayStream && displaySurface) {
+          if (dual) {
+            plans = [
+              { role: 'other', sourceKind: displaySurface, fixedSpeaker: '상대', diarize: false },
+              { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
+            ];
+            opened.push(displayStream);
+            const mic = await getMicrophoneStream(settings.deviceId || undefined);
+            if (cancelled()) {
+              mic.getTracks().forEach((track) => track.stop());
+              abandon();
+              return;
+            }
+            opened.push(mic);
+          } else {
+            plans = [{
+              role: 'single',
+              sourceKind: displaySurface,
+              fixedSpeaker: null,
+              diarize: singleDiarize,
+            }];
+            opened.push(displayStream);
+          }
+        } else {
+          if (micFallbackNotice) setNotice(micFallbackNotice);
+          plans = [{
+            role: 'single',
+            sourceKind: 'mic',
+            fixedSpeaker: null,
+            diarize: singleDiarize,
+          }];
+          const mic = await getMicrophoneStream(settings.deviceId || undefined);
+          if (cancelled()) {
+            mic.getTracks().forEach((track) => track.stop());
+            abandon();
+            return;
+          }
+          opened.push(mic);
+        }
       }
     } catch (cause) {
       if (cancelled()) {
@@ -873,7 +956,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       }
       opened.forEach((stream) => stream.getTracks().forEach((track) => track.stop()));
       const video = options.videoRef.current;
-      if (settings.sourceKind === 'file' && video && !video.paused) video.pause();
+      if (fileMode && video && !video.paused) video.pause();
       phaseRef.current = 'idle';
       setPhase('idle');
       void parkAudioContext();
