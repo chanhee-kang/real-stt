@@ -115,11 +115,7 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
         controller.signal.addEventListener('abort', onParentAbort);
         let timedOut = false;
         let sawToken = false;
-        const timer = setTimeout(() => {
-          if (sawToken) return;
-          timedOut = true;
-          attempt.abort();
-        }, FIRST_TOKEN_TIMEOUT_MS);
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const response = await fetch('/api/translate', {
             method: 'POST',
@@ -150,6 +146,12 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
             fail(job, '번역 스트림이 비어 있습니다.', true);
             return;
           }
+          // Count TTFT only after headers — server DB / Claude connect no longer blocks fetch().
+          timer = setTimeout(() => {
+            if (sawToken) return;
+            timedOut = true;
+            attempt.abort();
+          }, FIRST_TOKEN_TIMEOUT_MS);
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -182,7 +184,7 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
               if (!parsed.delta) continue;
               if (!sawToken) {
                 sawToken = true;
-                clearTimeout(timer);
+                if (timer) clearTimeout(timer);
                 options.onFirstToken(job.segmentId, Date.now());
               }
               raw += parsed.delta;
@@ -204,14 +206,14 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
             continue;
           }
           if (timedOut) {
-            fail(job, '5초 안에 번역이 시작되지 않았습니다.', true);
+            fail(job, '번역이 제시간에 시작되지 않았습니다. 다시 시도하세요.', true);
             return;
           }
           if (isAbortError(error)) return;
           fail(job, '번역에 실패했습니다.', true);
           return;
         } finally {
-          clearTimeout(timer);
+          if (timer) clearTimeout(timer);
           controller.signal.removeEventListener('abort', onParentAbort);
         }
       }

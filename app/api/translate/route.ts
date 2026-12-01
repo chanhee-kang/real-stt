@@ -13,6 +13,8 @@ import { assertUuid, HttpError, readJson, sanitizeDatabaseDetail } from '@/lib/s
 import { enforceRateLimit } from '@/lib/server/rateLimit';
 import { TRANSLATE_RATE_LIMIT } from '@/lib/types';
 
+export const maxDuration = 60;
+
 const bodySchema = z.object({
   sessionId: z.string().uuid(),
   segmentId: z.number().int().nonnegative(),
@@ -39,7 +41,13 @@ type CaptionPump = {
 };
 
 const MISSING_KEY = 'ANTHROPIC_API_KEY가 없습니다. Vercel 환경 변수에 이 이름을 넣고 다시 배포하세요.';
+const LOOKUP_BUDGET_MS = 250;
+const RATE_LIMIT_BUDGET_MS = 250;
 const encoder = new TextEncoder();
+
+type GlossaryRow = { src: string; tgt: string };
+let glossaryCache: { at: number; rows: GlossaryRow[] } | null = null;
+const GLOSSARY_CACHE_MS = 30_000;
 
 function headerValue(headers: unknown, name: string): string | null {
   if (!headers || typeof headers !== 'object' || !('get' in headers)) return null;
@@ -94,11 +102,6 @@ function upstreamError(error: unknown, apiKey: string): HttpError {
   return new HttpError(502, '번역 서버 오류입니다.', 'upstream');
 }
 
-const LOOKUP_BUDGET_MS = 400;
-type GlossaryRow = { src: string; tgt: string };
-let glossaryCache: { at: number; rows: GlossaryRow[] } | null = null;
-const GLOSSARY_CACHE_MS = 30_000;
-
 async function optionalRows<T extends Record<string, unknown>>(sql: string, params: unknown[]): Promise<T[]> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<T[]>((resolve) => {
@@ -126,6 +129,24 @@ async function loadGlossary(): Promise<GlossaryRow[]> {
   );
   if (rows.length > 0 || !cached) glossaryCache = { at: Date.now(), rows };
   return glossaryCache?.rows ?? rows;
+}
+
+function cachedGlossary(): GlossaryRow[] {
+  return glossaryCache?.rows ?? [];
+}
+
+async function softRateLimit(userId: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      enforceRateLimit(userId, 'translate', TRANSLATE_RATE_LIMIT),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RATE_LIMIT_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function abortStream(stream: MessageStream): void {
@@ -175,18 +196,31 @@ function attachPump(stream: MessageStream, pump: CaptionPump, apiKey: string): (
   };
 }
 
-function captionStream(pump: CaptionPump, emptyMessage: string, apiKey: string): ReadableStream<Uint8Array> {
+function captionStream(
+  pump: CaptionPump,
+  emptyMessage: string,
+  apiKey: string,
+  boot: Promise<MessageStream | null>,
+): ReadableStream<Uint8Array> {
   return new ReadableStream({
     async start(controller) {
-      const waitForChunk = () => new Promise<void>((resolve) => {
-        if (pump.done || pump.chunks.length > 0) {
-          resolve();
+      // Flush immediately so the client leaves fetch() and Vercel starts streaming.
+      controller.enqueue(encoder.encode(': connected\n\n'));
+      let stream: MessageStream | null = null;
+      try {
+        stream = await boot;
+        if (!stream) {
+          controller.close();
           return;
         }
-        pump.notify = resolve;
-        if (pump.done || pump.chunks.length > 0) wake(pump);
-      });
-      try {
+        const waitForChunk = () => new Promise<void>((resolve) => {
+          if (pump.done || pump.chunks.length > 0) {
+            resolve();
+            return;
+          }
+          pump.notify = resolve;
+          if (pump.done || pump.chunks.length > 0) wake(pump);
+        });
         while (!pump.done || pump.chunks.length > 0) {
           if (pump.chunks.length === 0) await waitForChunk();
           const next = pump.chunks.shift();
@@ -215,47 +249,60 @@ export async function POST(request: Request) {
     const body = await readJson(request, bodySchema);
     if (body.text.length <= 2) throw new HttpError(400, '번역할 문장이 너무 짧습니다.', 'bad_request');
     const sessionId = assertUuid(body.sessionId, 'sessionId');
+
+    // Never block caption streaming on a slow DATABASE_URL / ensureSchema path.
+    const rateLimit = softRateLimit(user.id);
     const ownership = optionalRows<{ user_id: string }>(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
-    const glossaryPromise = loadGlossary();
-    const rateLimit = enforceRateLimit(user.id, 'translate', TRANSLATE_RATE_LIMIT);
-    const [owned, glossary] = await Promise.all([ownership, glossaryPromise, rateLimit]).then(
-      ([sessionRows, glossaryRows]) => [sessionRows, glossaryRows] as const,
-    );
+    void loadGlossary().catch(() => undefined);
+    const [owned] = await Promise.all([ownership, rateLimit]);
     if (owned[0] && owned[0].user_id !== user.id) {
       throw new HttpError(404, '세션을 찾지 못했습니다.', 'not_found');
     }
+
     const anthropic = new Anthropic({ apiKey });
     const quality = body.quality ?? false;
     const requestBody: TranslateBody = { ...body, quality, style: body.style ?? 'da', context: body.context.slice(-1) };
     const requested = quality ? qualityModel() : realtimeModel();
     const fallback = quality ? FALLBACK_QUALITY_MODEL : FALLBACK_REALTIME_MODEL;
-    const opened = await openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal);
-    if (opened instanceof Response) return opened;
+    const glossary = cachedGlossary();
+    const pump = createPump();
+    let activeStream: MessageStream | null = null;
 
-    request.signal.addEventListener('abort', () => abortStream(opened.stream), { once: true });
-    void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
-      const detail = error instanceof Error ? error.message : 'usage';
-      console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
-    });
-    void opened.stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
-      const usage = finalMessage.usage;
-      console.info('translate.usage', {
-        model: opened.model,
-        segmentId: body.segmentId,
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
-        cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+    const boot = openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal, pump)
+      .then((opened) => {
+        if (!opened) return null;
+        activeStream = opened.stream;
+        void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
+          const detail = error instanceof Error ? error.message : 'usage';
+          console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
+        });
+        void opened.stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
+          const usage = finalMessage.usage;
+          console.info('translate.usage', {
+            model: opened.model,
+            segmentId: body.segmentId,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+          });
+        }).catch(() => {});
+        return opened.stream;
       });
-    }).catch(() => {});
+
+    request.signal.addEventListener('abort', () => {
+      if (activeStream) abortStream(activeStream);
+    }, { once: true });
 
     const emptyMessage = quality
       ? '번역 결과가 비어 있습니다. CLAUDE_MODEL_QUALITY를 확인하세요.'
       : '번역 결과가 비어 있습니다. CLAUDE_MODEL_REALTIME을 확인하세요.';
-    return new Response(captionStream(opened.pump, emptyMessage, apiKey), {
+
+    return new Response(captionStream(pump, emptyMessage, apiKey, boot), {
       headers: {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
         'x-accel-buffering': 'no',
       },
     });
@@ -271,17 +318,17 @@ async function openCaption(
   glossary: { src: string; tgt: string }[],
   apiKey: string,
   signal: AbortSignal,
-): Promise<{ stream: MessageStream; pump: CaptionPump; model: string } | Response> {
+  pump: CaptionPump,
+): Promise<{ stream: MessageStream; model: string } | null> {
   let model = requested;
   let stream = openStream(anthropic, model, body, glossary, quality);
-  let pump = createPump();
   let detach = attachPump(stream, pump, apiKey);
   try {
     await stream.withResponse();
   } catch (error) {
     detach();
     abortStream(stream);
-    if (signal.aborted) return new Response(null, { status: 204 });
+    if (signal.aborted) return null;
     if (!isModelRejected(error) || model === fallback) {
       if (isModelRejected(error)) throw invalidModelError(quality);
       throw upstreamError(error, apiKey);
@@ -289,14 +336,13 @@ async function openCaption(
     console.error('translate.model_rejected', model);
     model = fallback;
     stream = openStream(anthropic, model, body, glossary, quality);
-    pump = createPump();
     detach = attachPump(stream, pump, apiKey);
     try {
       await stream.withResponse();
     } catch (retryError) {
       detach();
       abortStream(stream);
-      if (signal.aborted) return new Response(null, { status: 204 });
+      if (signal.aborted) return null;
       if (isModelRejected(retryError)) throw invalidModelError(quality);
       throw upstreamError(retryError, apiKey);
     }
@@ -304,9 +350,9 @@ async function openCaption(
   if (signal.aborted) {
     detach();
     abortStream(stream);
-    return new Response(null, { status: 204 });
+    return null;
   }
-  return { stream, pump, model };
+  return { stream, model };
 }
 
 function openStream(
