@@ -115,6 +115,7 @@ type TabCaptureConstraints = DisplayMediaStreamOptions & {
   systemAudio?: 'include' | 'exclude';
   surfaceSwitching?: 'include' | 'exclude';
   monitorTypeSurfaces?: 'include' | 'exclude';
+  windowAudio?: 'exclude' | 'window' | 'system';
 };
 
 const cleanAudio: MediaTrackConstraints = {
@@ -125,6 +126,12 @@ const cleanAudio: MediaTrackConstraints = {
 
 function stopTracks(stream: MediaStream) {
   stream.getTracks().forEach((track) => track.stop());
+}
+
+function isRetryableDisplayError(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  return error instanceof DOMException
+    && (error.name === 'OverconstrainedError' || error.name === 'TypeError');
 }
 
 async function captureDisplay(mode: 'tab' | 'system'): Promise<MediaStream> {
@@ -139,36 +146,75 @@ async function captureDisplay(mode: 'tab' | 'system'): Promise<MediaStream> {
     throw new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
   }
 
-  const withSurfaceHint: TabCaptureConstraints = {
-    video: {
-      displaySurface: mode === 'system' ? 'monitor' : 'browser',
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-      frameRate: { ideal: 5, max: 15 },
-    },
-    // Boolean true is the most reliable way to show the share-audio checkbox in Chromium.
-    audio: true,
-    preferCurrentTab: false,
-    selfBrowserSurface: 'exclude',
-    systemAudio: mode === 'system' ? 'include' : 'exclude',
-    surfaceSwitching: 'include',
-    monitorTypeSurfaces: mode === 'system' ? 'include' : 'exclude',
-  };
-  const plain: TabCaptureConstraints = {
-    video: true,
-    audio: true,
-    preferCurrentTab: false,
-    selfBrowserSurface: 'exclude',
-    systemAudio: mode === 'system' ? 'include' : 'exclude',
-    surfaceSwitching: 'include',
-  };
+  // Prefer picker settings that surface system/tab audio. The browser still requires the
+  // share dialog; we cannot auto-check the audio box, only open it with the right pane.
+  const attempts: TabCaptureConstraints[] = mode === 'system'
+    ? [
+      {
+        video: { displaySurface: 'monitor' },
+        audio: true,
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+        systemAudio: 'include',
+        windowAudio: 'system',
+        surfaceSwitching: 'include',
+        monitorTypeSurfaces: 'include',
+      },
+      {
+        video: true,
+        audio: true,
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+        systemAudio: 'include',
+        windowAudio: 'system',
+        surfaceSwitching: 'include',
+        monitorTypeSurfaces: 'include',
+      },
+      {
+        video: true,
+        audio: true,
+        systemAudio: 'include',
+      },
+    ]
+    : [
+      {
+        video: { displaySurface: 'browser' },
+        audio: true,
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+        systemAudio: 'exclude',
+        surfaceSwitching: 'include',
+        monitorTypeSurfaces: 'exclude',
+      },
+      {
+        video: true,
+        audio: true,
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+        systemAudio: 'exclude',
+        surfaceSwitching: 'include',
+      },
+      {
+        video: true,
+        audio: true,
+      },
+    ];
 
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getDisplayMedia(withSurfaceHint);
-  } catch (error) {
-    if (!(error instanceof DOMException) || error.name !== 'OverconstrainedError') throw error;
-    stream = await navigator.mediaDevices.getDisplayMedia(plain);
+  let stream: MediaStream | null = null;
+  let lastError: unknown;
+  for (const constraints of attempts) {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia(constraints);
+      break;
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableDisplayError(error)) throw error;
+    }
+  }
+  if (!stream) {
+    throw lastError instanceof Error
+      ? lastError
+      : new SourceError('DISPLAY_MEDIA_UNSUPPORTED', support.displayNote || DISPLAY_AUDIO_NOTE);
   }
 
   // Prefer clean playback audio (no AEC/NS) when the browser allows it.
@@ -296,15 +342,15 @@ export function sourceHelpText(kind: SourceKind, media: MediaCapabilities | null
     return '마이크만 듣습니다. 노트북 스피커·유튜브·회의 앱 재생음은 ‘시스템’ 또는 ‘탭’을 선택하세요.';
   }
   if (kind === 'tab') {
-    return '시작 시 공유 창에서 영상 탭을 고르고 ‘탭 오디오 공유’를 켜세요. Chrome/Edge 데스크톱 권장.';
+    return '녹음 시작 시 공유 창이 바로 열립니다. Chrome 탭을 고르고 ‘탭 오디오 공유’를 켜세요.';
   }
   if (kind === 'system') {
     if (media && !media.systemAudio) return media.displayNote;
-    return '시작 시 공유 창에서 ‘전체 화면’을 고르고 ‘시스템 오디오 공유’를 켜세요. 창만 고르면 재생음이 안 들어옵니다.';
+    return '녹음 시작 시 공유 창이 바로 열립니다. ‘전체 화면’을 고르고 ‘시스템 오디오 공유’를 켜세요. 창만 고르면 재생음이 안 들어옵니다.';
   }
   if (kind === 'dual') {
     if (media && !media.systemAudio) return media.displayNote;
-    return '마이크와 시스템 음성을 각각 연결합니다. 시스템 공유 창에서 전체 화면 + 시스템 오디오를 켜세요. 나와 상대로 따로 표시됩니다.';
+    return '녹음 시작 시 시스템 공유 창이 먼저 열립니다. 전체 화면 + 시스템 오디오를 켠 뒤 마이크를 허용하세요. 나와 상대로 따로 표시됩니다.';
   }
   return null;
 }

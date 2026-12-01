@@ -20,7 +20,8 @@ export type DeskPreferences = {
 };
 
 const DEFAULTS: DeskPreferences = {
-  sourceKind: 'mic',
+  // Prefer system audio for laptop speaker / meeting playback; unsupported browsers fall back to mic in the desk UI.
+  sourceKind: 'system',
   sourceLang: 'auto',
   targetLang: 'ko',
   displayMode: 'both',

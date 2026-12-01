@@ -817,10 +817,12 @@ export function useLiveSession(options: LiveSessionOptions) {
     const epoch = noteEpochRef.current;
     const cancelled = () => epoch !== noteEpochRef.current;
     const dual = settings.sourceKind === 'dual';
+    // System/tab first so the record click immediately opens getDisplayMedia (required picker
+    // only). Mic follows for dual so a mic cancel never blocks the share prompt.
     const plans: Array<Pick<Lane, 'role' | 'sourceKind' | 'fixedSpeaker' | 'diarize'>> = dual
       ? [
-        { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
         { role: 'other', sourceKind: 'system', fixedSpeaker: '상대', diarize: false },
+        { role: 'self', sourceKind: 'mic', fixedSpeaker: '나', diarize: false },
       ]
       : [{
         role: 'single',

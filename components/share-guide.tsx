@@ -70,8 +70,9 @@ function SystemGuide({ platform }: { platform: string }) {
   return (
     <div className="mt-4 space-y-3 text-sm leading-6 text-ink/80">
       <p>
-        노트북 스피커·Zoom·Teams·로컬 동영상처럼 앱 재생음을 들으려면 전체 화면을 고르고 시스템 오디오 공유를 켜세요.
-        창만 고르면 스피커 소리가 안 들어옵니다. 영상 트랙은 받은 뒤 바로 끄고 소리만 전사합니다.
+        녹음을 누르면 공유 창이 바로 열립니다. 노트북 스피커·Zoom·Teams·로컬 동영상 재생음을 들으려면
+        전체 화면을 고르고 시스템 오디오 공유를 켜세요. 창만 고르면 스피커 소리가 안 들어옵니다.
+        영상 트랙은 받은 뒤 바로 끄고 소리만 전사합니다.
       </p>
       <div className="border border-line p-4 text-ink">
         <p className="text-sm font-medium">공유할 항목 선택</p>
