@@ -21,8 +21,10 @@ import { majoritySpeaker, speakerLabel, speakerRuns } from '@/lib/stt/speakers';
 import { buildScribeUrl, createScribeClient, ScribeTokenError, type DiarizedPayload, type ScribeClient, type ScribeConnection } from '@/lib/stt/scribeClient';
 import { selectPartial, selectPartials, useSegmentStore } from '@/lib/store/segments';
 import type { CaptureKind, GlossaryItem, GuideKind, LiveSettings, Segment } from '@/lib/types';
+import { splitCaptionText } from '@/lib/stt/splitCaption';
 import {
   CONTEXT_PAIRS,
+  MAX_PARTIAL_CHARS,
   MIN_CHUNK_MS,
   PARTIAL_FORCE_COMMIT_MS,
   RING_BUFFER_MS,
@@ -267,31 +269,41 @@ export function useLiveSession(options: LiveSessionOptions) {
     speakerId?: string;
     usePartial: boolean;
     afterId?: number;
-  }) => {
+  }): Segment | null => {
     const settings = options.settingsRef.current;
-    const partial = selectPartial(useSegmentStore.getState().segments, input.lane);
-    const lang = input.lang || partial?.lang || (settings.sourceLang !== 'auto' ? settings.sourceLang : detectedLangRef.current);
-    const segment = useSegmentStore.getState().commitText({
-      sourceId: input.sourceKind,
-      lane: input.lane,
-      text: input.text,
-      lang,
-      speaker: input.speaker,
-      speakerId: input.speakerId,
-      usePartial: input.usePartial,
-      afterId: input.afterId,
-      mediaTime: partial?.mediaTime ?? (input.sourceKind === 'file' ? mediaTimeRef.current : undefined),
-      at: Date.now(),
-    });
-    if (!segment) return null;
-    rememberCommit(segment, input.lane);
-    useSegmentStore.getState().patch(segment.id, { status: 'translating' });
-    queue().enqueue({
-      segmentId: segment.id,
-      text: segment.sourceText,
-      sourceLang: segment.lang,
-    });
-    return segment;
+    const pieces = splitCaptionText(input.text);
+    if (pieces.length === 0) return null;
+    let afterId = input.afterId;
+    let first: Segment | null = null;
+    const at = Date.now();
+    for (let index = 0; index < pieces.length; index += 1) {
+      const piece = pieces[index];
+      const partial = selectPartial(useSegmentStore.getState().segments, input.lane);
+      const lang = input.lang || partial?.lang || (settings.sourceLang !== 'auto' ? settings.sourceLang : detectedLangRef.current);
+      const segment = useSegmentStore.getState().commitText({
+        sourceId: input.sourceKind,
+        lane: input.lane,
+        text: piece,
+        lang,
+        speaker: input.speaker,
+        speakerId: input.speakerId,
+        usePartial: input.usePartial && index === 0,
+        afterId: index === 0 ? input.afterId : afterId,
+        mediaTime: partial?.mediaTime ?? (input.sourceKind === 'file' ? mediaTimeRef.current : undefined),
+        at,
+      });
+      if (!segment) continue;
+      rememberCommit(segment, input.lane);
+      useSegmentStore.getState().patch(segment.id, { status: 'translating' });
+      queue().enqueue({
+        segmentId: segment.id,
+        text: segment.sourceText,
+        sourceLang: segment.lang,
+      });
+      afterId = segment.id;
+      if (!first) first = segment;
+    }
+    return first;
   };
 
   const clearPending = (key?: string) => {
@@ -691,6 +703,8 @@ export function useLiveSession(options: LiveSessionOptions) {
             lang: languageCode || detectedLangRef.current,
             mediaTime: lane.sourceKind === 'file' ? mediaTimeRef.current : undefined,
           });
+          // Long continuous speech: force a commit boundary before captions/translate stall.
+          if (text.trim().length >= MAX_PARTIAL_CHARS) requestForceCommit(lane.role);
         },
         onCommitted: (text, languageCode, meta) => {
           if (languageCode) detectedLangRef.current = languageCode;
@@ -1224,11 +1238,19 @@ export function useLiveSession(options: LiveSessionOptions) {
       for (const partial of partials) {
         const key = partial.lane ?? 'single';
         live.add(key);
+        const trimmed = partial.sourceText.trim();
+        // Max-length boundary (also covers growth without a stable pause).
+        if (trimmed.length >= MAX_PARTIAL_CHARS) {
+          partialStableRef.current.set(key, { text: partial.sourceText, at: now });
+          requestForceCommit(partial.lane as LaneRole | undefined);
+          continue;
+        }
         const previous = partialStableRef.current.get(key);
         if (!previous || previous.text !== partial.sourceText) {
           partialStableRef.current.set(key, { text: partial.sourceText, at: now });
           continue;
         }
+        // Stable partial + VAD/turn backup: commit so captions keep moving.
         if (now - previous.at < PARTIAL_FORCE_COMMIT_MS) continue;
         partialStableRef.current.set(key, { text: partial.sourceText, at: now });
         requestForceCommit(partial.lane as LaneRole | undefined);

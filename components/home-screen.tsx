@@ -484,7 +484,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
             <p className="mt-2 text-xs leading-5 text-record">{media.micNote}</p>
           )}
           <details className="mt-2 text-xs text-muted">
-            <summary className="cursor-pointer py-2">청크·VAD 조정</summary>
+            <summary className="cursor-pointer py-2">청크·VAD 조정 (긴 발화는 자동 분할)</summary>
             <div className="mt-1 flex flex-wrap gap-x-6 gap-y-2 pb-1">
               <label className="flex min-h-11 items-center gap-2">
                 청크 {chunkMs}ms

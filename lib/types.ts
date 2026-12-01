@@ -90,6 +90,10 @@ export function languageName(code: string | undefined): string {
 }
 
 export const PARTIAL_FORCE_COMMIT_MS = 1_800;
+/** Soft line budget for captions + /api/translate jobs (API hard max is 8000). */
+export const MAX_CAPTION_CHARS = 240;
+/** Force a Scribe commit when the live partial grows past this length. */
+export const MAX_PARTIAL_CHARS = 280;
 export const RING_BUFFER_MS = 5_000;
 export const DEFAULT_CHUNK_MS = 100;
 export const MAX_CHUNK_MS = 250;
