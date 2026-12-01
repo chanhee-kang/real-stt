@@ -26,6 +26,7 @@ type Phase = 'idle' | 'starting' | 'live' | 'stopping';
 type LiveSessionOptions = {
   elevenlabsConfigured: boolean;
   anthropicConfigured: boolean;
+  configReady: boolean;
   videoRef: RefObject<HTMLVideoElement | null>;
   settingsRef: RefObject<LiveSettings>;
   signedInRef: RefObject<boolean>;
@@ -195,7 +196,10 @@ export function useLiveSession(options: LiveSessionOptions) {
         });
       },
       onDone: (segmentId, text) => useSegmentStore.getState().setTranslation(segmentId, text),
-      onFailed: (segmentId, info) => useSegmentStore.getState().markFailed(segmentId, info.message),
+      onFailed: (segmentId, info) => {
+        useSegmentStore.getState().markFailed(segmentId, info.message);
+        setNotice(info.message);
+      },
     });
     return queueRef.current;
   };
@@ -588,21 +592,28 @@ export function useLiveSession(options: LiveSessionOptions) {
   }, [options.signedIn]);
 
   const bindLane = (lane: Lane) => {
+    let modelFallback: string | null = null;
     const scribe = createScribeClient({
+      recoverInvalidRequest: () => {
+        if (modelFallback || options.settingsRef.current.sttModel !== 'scribe_v2_realtime') return false;
+        modelFallback = 'scribe_v3_live';
+        setNotice('Scribe v2 Realtime 연결이 거절되어 Scribe v3 Live로 다시 연결합니다.');
+        return true;
+      },
       getSocketUrl: async () => {
         const response = await fetch('/api/stt-token', { method: 'POST' });
         const payload = await response.json().catch(() => ({})) as { token?: string; modelId?: string; message?: string };
         if (!response.ok || !payload.token) {
-          throw new ScribeTokenError(payload.message || '토큰 발급에 실패했습니다.', response.status);
+          throw new ScribeTokenError(payload.message || 'ElevenLabs 토큰 발급에 실패했습니다.', response.status);
         }
         const current = options.settingsRef.current;
         return buildScribeUrl({
           token: payload.token,
-          modelId: current.sttModel || payload.modelId || 'scribe_v3_live',
+          modelId: modelFallback || current.sttModel || payload.modelId || 'scribe_v3_live',
           languageCode: current.sourceLang,
           keyterms: keytermsRef.current,
           vadSilenceThresholdSecs: current.vadSeconds,
-          diarize: lane.diarize,
+          diarize: lane.diarize && !modelFallback,
           filterBackgroundAudio: !lane.diarize && lane.sourceKind === 'mic',
         });
       },
@@ -614,7 +625,13 @@ export function useLiveSession(options: LiveSessionOptions) {
             connectionDetailRef.current = detail;
             setConnectionDetail(detail);
           }
-          if (state === 'suspended') setNotice('일시 중단. 할당량 또는 약관 문제로 재연결하지 않습니다.');
+          if (state === 'suspended') setNotice(detail || '일시 중단. ElevenLabs 한도 또는 약관을 확인하세요.');
+          if (state === 'error' || state === 'needs-login' || state === 'suspended') {
+            const message = detail
+              || (state === 'needs-login' ? '로그인이 필요합니다.' : '음성 인식 연결에 실패했습니다.');
+            setError(message);
+            if (phaseRef.current === 'live') void stopRef.current();
+          }
         },
         onSessionStarted: () => flushRing(lane),
         onPartial: (text, languageCode) => {
@@ -675,7 +692,7 @@ export function useLiveSession(options: LiveSessionOptions) {
           const partial = selectPartial(useSegmentStore.getState().segments, lane.role);
           if (partial) useSegmentStore.getState().patch(partial.id, { lang: languageCode });
         },
-        onWarning: (message) => console.info('scribe.warning', message),
+        onWarning: (message) => setNotice(message),
         onInsufficientAudio: (message) => {
           levelAlertRef.current = true;
           setLevelAlert(true);
@@ -725,9 +742,13 @@ export function useLiveSession(options: LiveSessionOptions) {
       router.push('/login?next=/');
       return;
     }
-    if (!options.elevenlabsConfigured || !options.anthropicConfigured) {
+    if (options.configReady && (!options.elevenlabsConfigured || !options.anthropicConfigured)) {
+      const missing = [
+        options.elevenlabsConfigured ? '' : 'ELEVENLABS_API_KEY',
+        options.anthropicConfigured ? '' : 'ANTHROPIC_API_KEY',
+      ].filter(Boolean).join(', ');
       void parkAudioContext();
-      setError('API 키가 없어 실시간 전사를 시작할 수 없습니다.');
+      setError(`${missing}가 없습니다. Vercel 환경 변수에 이 이름을 넣고 다시 배포하세요.`);
       return;
     }
     const settings = options.settingsRef.current;
@@ -1006,7 +1027,7 @@ export function useLiveSession(options: LiveSessionOptions) {
       abandon();
       return;
     }
-    if (connectionRef.current === 'error' || connectionRef.current === 'needs-login') {
+    if (connectionRef.current === 'error' || connectionRef.current === 'needs-login' || connectionRef.current === 'suspended') {
       const detail = connectionRef.current === 'needs-login'
         ? '로그인이 필요합니다.'
         : connectionDetailRef.current || '음성 인식 연결에 실패했습니다.';

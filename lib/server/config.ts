@@ -26,5 +26,8 @@ export function qualityModel(): string {
 }
 
 export function sttModel(): string {
-  return process.env.ELEVENLABS_STT_MODEL?.trim() || 'scribe_v3_live';
+  const model = process.env.ELEVENLABS_STT_MODEL?.trim() || 'scribe_v3_live';
+  if (model === 'scribe_v3_live' || model === 'scribe_v2_realtime') return model;
+  console.error('stt-model.invalid');
+  return 'scribe_v3_live';
 }

@@ -58,10 +58,10 @@ const ACTIVITY_LABEL: Record<Activity, string> = {
 
 function activityOf(phase: string, connection: string): Activity {
   if (phase === 'stopping') return 'stopping';
+  if (connection === 'error' || connection === 'suspended' || connection === 'needs-login') return 'error';
   if (connection === 'reconnecting') return 'reconnecting';
   if (phase === 'starting' || connection === 'connecting') return 'connecting';
   if (phase === 'live') return 'recording';
-  if (connection === 'error' || connection === 'suspended' || connection === 'needs-login') return 'error';
   return 'idle';
 }
 
@@ -97,7 +97,7 @@ function sourceAllowed(kind: SourceKind, media: MediaCapabilities | null): boole
   return true;
 }
 
-export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeScreenProps) {
+export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicConfigured: initialAnthropic }: HomeScreenProps) {
   const search = useSyncExternalStore(subscribeToLocation, () => window.location.search, () => '');
   const latencyTools = new URLSearchParams(search).get('latency') === '1';
   const [preferences, setPreferences] = useDeskPreferences();
@@ -117,6 +117,9 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const [codecError, setCodecError] = useState<string | null>(null);
   const [deviceNote, setDeviceNote] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null | undefined>(undefined);
+  const [configReady, setConfigReady] = useState(false);
+  const [elevenlabsConfigured, setElevenlabsConfigured] = useState(initialElevenlabs);
+  const [anthropicConfigured, setAnthropicConfigured] = useState(initialAnthropic);
   const [elapsedExtra, setElapsedExtra] = useState(0);
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -129,6 +132,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   const session = useLiveSession({
     elevenlabsConfigured,
     anthropicConfigured,
+    configReady,
     videoRef,
     settingsRef,
     signedInRef,
@@ -168,6 +172,25 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
   };
   const setDisplayMode = (next: DisplayMode) => setPreferences({ displayMode: next });
   const setFontSize = (next: number) => setPreferences({ fontSize: next });
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/config', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return response.json() as Promise<{ elevenlabsConfigured?: boolean; anthropicConfigured?: boolean }>;
+      })
+      .then((body) => {
+        if (cancelled || !body) return;
+        setElevenlabsConfigured(Boolean(body.elevenlabsConfigured));
+        setAnthropicConfigured(Boolean(body.anthropicConfigured));
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setConfigReady(true);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     settingsRef.current = {
@@ -341,7 +364,7 @@ export function HomeScreen({ elevenlabsConfigured, anthropicConfigured }: HomeSc
         </div>
       )}
       <div className="flex flex-col gap-2 px-4 pt-4 md:px-8 md:pt-5 lg:px-14">
-        {(!elevenlabsConfigured || !anthropicConfigured) && (
+        {configReady && (!elevenlabsConfigured || !anthropicConfigured) && (
           <div role="alert" className="note">
             <strong>API 키가 설정되지 않았습니다.</strong>
             <p>

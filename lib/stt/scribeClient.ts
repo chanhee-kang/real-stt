@@ -68,11 +68,22 @@ type AfterClose = 'backoff' | 'immediate' | 'auth' | 'halt';
 
 const NO_RETRY = new Set([
   'quota_exceeded',
+  'resource_exhausted',
   'unaccepted_terms',
   'unaccepted_terms_error',
   'invalid_request',
   'input_error',
 ]);
+
+function scribeFailureMessage(messageType: string): string {
+  if (messageType === 'quota_exceeded' || messageType === 'resource_exhausted') {
+    return 'ElevenLabs 사용 한도에 도달했습니다. 계정 크레딧과 요금제를 확인하세요.';
+  }
+  if (messageType.includes('unaccepted')) return 'ElevenLabs 약관 동의가 필요합니다. 콘솔에서 약관을 확인하세요.';
+  if (messageType === 'invalid_request') return '음성 인식 설정이 거절되었습니다. 인식 모델을 Scribe v3 Live로 두고 다시 시도하세요.';
+  if (messageType === 'input_error') return '음성 형식이 올바르지 않습니다. 녹음을 다시 시작하세요.';
+  return '음성 인식 연결에 실패했습니다.';
+}
 
 export function limitKeyterms(terms: string[], maxTerms = 100): string[] {
   const limited: string[] = [];
@@ -88,6 +99,12 @@ export function limitKeyterms(terms: string[], maxTerms = 100): string[] {
   return limited;
 }
 
+const IGNORED_EVENTS = new Set([
+  'committed_transcript_entities',
+  'redacted_transcript',
+  'edited_transcript',
+]);
+
 export function buildScribeUrl(input: {
   token: string;
   modelId: string;
@@ -97,20 +114,21 @@ export function buildScribeUrl(input: {
   filterBackgroundAudio: boolean;
   diarize: boolean;
 }): string {
-  const liveModel = input.modelId === 'scribe_v3_live';
+  const liveModel = input.modelId !== 'scribe_v2_realtime';
+  const vadSeconds = Math.min(3, Math.max(0.3, input.vadSilenceThresholdSecs));
   const params = new URLSearchParams();
   params.set('model_id', liveModel ? 'scribe_v3_live' : 'scribe_v2_realtime');
   params.set('token', input.token);
   params.set('audio_format', 'pcm_16000');
   params.set('commit_strategy', liveModel ? 'turn_prediction' : 'vad');
-  params.set('vad_silence_threshold_secs', String(input.vadSilenceThresholdSecs));
+  params.set('vad_silence_threshold_secs', String(vadSeconds));
   params.set('include_language_detection', 'true');
   params.set('include_timestamps', 'true');
-  params.set('diarize', liveModel && input.diarize ? 'true' : 'false');
-  if (liveModel) params.set('multilang_mode', 'false');
   params.set('keepalive_interval_ms', '5000');
-  if (!liveModel || !input.diarize) {
-    params.set('filter_background_audio', input.filterBackgroundAudio ? 'true' : 'false');
+  if (liveModel) {
+    params.set('diarize', input.diarize ? 'true' : 'false');
+    params.set('multilang_mode', 'false');
+    if (!input.diarize) params.set('filter_background_audio', input.filterBackgroundAudio ? 'true' : 'false');
   }
   if (input.languageCode && input.languageCode !== 'auto') {
     params.set('language_code', input.languageCode);
@@ -130,6 +148,7 @@ export type ScribeClient = {
 export function createScribeClient(input: {
   getSocketUrl: () => Promise<string>;
   handlers: ScribeHandlers;
+  recoverInvalidRequest?: () => boolean;
 }): ScribeClient {
   let socket: WebSocket | null = null;
   let generation = 0;
@@ -209,46 +228,64 @@ export function createScribeClient(input: {
       return;
     }
     if (messageType === 'warning') {
-      input.handlers.onWarning(payload.warning ?? payload.error ?? 'warning');
+      input.handlers.onWarning('음성 인식 경고가 있습니다. 녹음은 계속됩니다.');
       return;
     }
     if (languageCode) input.handlers.onLanguage(languageCode);
     if (messageType.includes('language')) return;
-    if (!messageType || messageType === 'session_started') return;
+    if (!messageType || messageType === 'session_started' || IGNORED_EVENTS.has(messageType)) return;
     handleError(messageType, payload.error ?? payload.warning ?? messageType);
   };
 
-  const handleError = (messageType: string, message: string) => {
+  const handleError = (messageType: string, _message: string) => {
     if (messageType === 'auth_error') {
       afterClose = 'auth';
-      input.handlers.onState('reconnecting', message);
+      input.handlers.onState('reconnecting', '음성 인식 인증에 실패했습니다. 다시 연결합니다.');
       return;
     }
     if (messageType === 'session_time_limit_exceeded') {
       afterClose = 'immediate';
+      input.handlers.onState('reconnecting', '인식 세션 시간이 끝나 다시 연결합니다.');
       return;
     }
     if (messageType === 'chunk_size_exceeded') {
-      input.handlers.onChunkTooLarge(message);
+      input.handlers.onChunkTooLarge('음성 조각이 너무 큽니다.');
       afterClose = 'immediate';
       return;
     }
     if (messageType === 'insufficient_audio_activity') {
-      input.handlers.onInsufficientAudio(message || '입력 소리가 없습니다.');
+      input.handlers.onInsufficientAudio('입력 소리가 없습니다.');
       afterClose = 'backoff';
+      return;
+    }
+    if (messageType === 'commit_throttled') {
+      input.handlers.onWarning('문장 확정이 잠시 밀렸습니다. 인식은 계속됩니다.');
+      return;
+    }
+    if (messageType === 'rate_limited' || messageType === 'queue_overflow') {
+      afterClose = 'backoff';
+      input.handlers.onState('reconnecting', 'ElevenLabs 요청이 몰렸습니다. 잠시 후 다시 연결합니다.');
+      return;
+    }
+    if (messageType === 'error' || messageType === 'transcriber_error') {
+      afterClose = 'backoff';
+      input.handlers.onState('reconnecting', '음성 인식 중 오류가 나 다시 연결합니다.');
+      return;
+    }
+    if (messageType === 'invalid_request' && input.recoverInvalidRequest?.()) {
+      afterClose = 'immediate';
+      input.handlers.onState('reconnecting', 'Scribe v2 Realtime 연결이 거절되어 Scribe v3 Live로 다시 연결합니다.');
       return;
     }
     if (NO_RETRY.has(messageType)) {
       stopped = true;
       afterClose = 'halt';
-      const suspended = messageType === 'quota_exceeded' || messageType.includes('unaccepted');
-      input.handlers.onState(
-        suspended ? 'suspended' : 'error',
-        suspended ? '일시 중단' : message || '요청 파라미터가 올바르지 않습니다.',
-      );
+      const suspended = messageType === 'quota_exceeded' || messageType === 'resource_exhausted' || messageType.includes('unaccepted');
+      input.handlers.onState(suspended ? 'suspended' : 'error', scribeFailureMessage(messageType));
       return;
     }
     afterClose = 'backoff';
+    input.handlers.onState('reconnecting', '음성 인식 연결이 끊겨 다시 연결합니다.');
   };
 
   const open = (url: string) => {
