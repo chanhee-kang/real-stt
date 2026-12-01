@@ -102,8 +102,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const latencyTools = new URLSearchParams(search).get('latency') === '1';
   const [preferences, setPreferences] = useDeskPreferences();
   const [theme, setTheme] = useTheme();
-  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, captionDirection, sttModel } = preferences;
-  const englishCaptions = captionDirection === 'ko-en';
+  const { sourceKind: preferredSource, sourceLang, targetLang, displayMode, fontSize, diarize, sttModel } = preferences;
   const media = useSyncExternalStore(subscribeMedia, readMediaCapabilities, () => null);
   const sourceKind = sourceAllowed(preferredSource, media) ? preferredSource : 'mic';
   const [deviceId, setDeviceId] = useState('');
@@ -146,31 +145,8 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
     if (!sourceAllowed(next, media)) return;
     setPreferences({ sourceKind: next });
   };
-  const setSourceLang = (next: string) => {
-    if (englishCaptions) return;
-    setPreferences({ sourceLang: next });
-  };
-  const setTargetLang = (next: string) => {
-    if (englishCaptions) return;
-    setPreferences({ targetLang: next });
-  };
-  const toggleEnglishCaptions = () => {
-    if (englishCaptions) {
-      setPreferences({
-        captionDirection: 'to-ko',
-        sourceLang: preferences.restoreSourceLang,
-        targetLang: preferences.restoreTargetLang,
-      });
-      return;
-    }
-    setPreferences({
-      captionDirection: 'ko-en',
-      restoreSourceLang: sourceLang,
-      restoreTargetLang: targetLang,
-      sourceLang: 'ko',
-      targetLang: 'en',
-    });
-  };
+  const setSourceLang = (next: string) => setPreferences({ sourceLang: next });
+  const setTargetLang = (next: string) => setPreferences({ targetLang: next });
   const setDisplayMode = (next: DisplayMode) => setPreferences({ displayMode: next });
   const setFontSize = (next: number) => setPreferences({ fontSize: next });
 
@@ -433,13 +409,13 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               )}
               <label className="field">
                 원문 언어
-                <select className="underline-control" value={sourceLang} disabled={live || englishCaptions} onChange={(event) => setSourceLang(event.target.value)}>
+                <select className="underline-control" value={sourceLang} disabled={live} onChange={(event) => setSourceLang(event.target.value)}>
                   {SOURCE_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
                 </select>
               </label>
               <label className="field">
                 번역 언어
-                <select className="underline-control" value={targetLang} disabled={englishCaptions} onChange={(event) => setTargetLang(event.target.value)}>
+                <select className="underline-control" value={targetLang} onChange={(event) => setTargetLang(event.target.value)}>
                   {TARGET_LANGUAGES.map((language) => <option key={language.code} value={language.code}>{language.label}</option>)}
                 </select>
               </label>
@@ -464,15 +440,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               <div className="desk-toggle-row flex flex-wrap items-end gap-2">
                 <button
                   type="button"
-                  aria-pressed={englishCaptions}
-                  disabled={live}
-                  onClick={toggleEnglishCaptions}
-                  className={`text-toggle ${englishCaptions ? 'is-on' : ''}`}
-                >
-                  영어 자막
-                </button>
-                <button
-                  type="button"
                   aria-pressed={diarize && sourceKind !== 'dual' && sttModel === 'scribe_v3_live'}
                   disabled={live || sourceKind === 'dual' || sttModel !== 'scribe_v3_live'}
                   onClick={() => setPreferences({ diarize: !diarize })}
@@ -491,9 +458,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
               </div>
             </div>
           </div>
-          {englishCaptions && (
-            <p className="mt-2 text-xs leading-5 text-muted">한국어를 말하면 영어 자막이 나옵니다. 원문 언어는 한국어로 고정됩니다.</p>
-          )}
           {sttModel === 'scribe_v2_realtime' && (
             <p className="mt-2 text-xs leading-5 text-muted">Scribe v2 Realtime은 침묵으로 문장을 끊습니다. 턴 예측과 화자 분리는 Scribe v3 Live만 됩니다.</p>
           )}
