@@ -5,7 +5,7 @@ import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { DisplayMode, Segment } from '@/lib/types';
 
-/** Background opacity 20–100 (higher = more opaque). Legacy key stored transparency 0–80. */
+/** Window opacity 20–100 (higher = more opaque). Legacy key stored transparency 0–80. */
 const OPACITY_KEY = 'lt.captionSurfaceOpacity';
 const LEGACY_TRANSPARENCY_KEY = 'lt.captionOpacity';
 const DEFAULT_OPACITY = 70;
@@ -28,6 +28,14 @@ type CaptionPopoutProps = {
   fontSize: number;
   theme: string;
   onRetry: (segmentId: number) => void;
+};
+
+type OpacityParts = {
+  alpha: number;
+  alphaText: string;
+  chromeText: string;
+  wash: string;
+  shadowAlpha: string;
 };
 
 function pictureInPicture(): PictureInPictureController | null {
@@ -57,37 +65,67 @@ function readOpacity(): number {
   return DEFAULT_OPACITY;
 }
 
-function opacityAlpha(opacity: number): { alpha: number; alphaText: string; background: string } {
+/** Whole-window wash + softer chrome; text stays opaque with shadow for readability. */
+function opacityParts(opacity: number): OpacityParts {
   const alpha = clampOpacity(opacity) / 100;
   const alphaText = alpha.toFixed(3);
+  const chrome = Math.min(1, Math.max(0.42, alpha + 0.1));
   return {
     alpha,
     alphaText,
-    background: `rgba(17, 17, 17, ${alphaText})`,
+    chromeText: chrome.toFixed(3),
+    wash: `rgb(17 17 17 / ${alphaText})`,
+    shadowAlpha: Math.min(0.5, alpha * 0.65).toFixed(3),
   };
 }
 
-/** Force the painted surface in this document — CSS vars alone were flaky in PiP/popup clones. */
+function applyOpacityVars(style: CSSStyleDeclaration, parts: OpacityParts): void {
+  style.setProperty('--caption-surface-alpha', parts.alphaText);
+  style.setProperty('--caption-chrome-opacity', parts.chromeText);
+  style.setProperty('--caption-window-opacity', parts.alphaText);
+}
+
+/** Paint the full caption window — transparent document + full-bleed wash + faded chrome. */
 function writeCaptionOpacity(doc: Document, opacity: number, root?: HTMLElement | null): void {
-  const { alphaText, background } = opacityAlpha(opacity);
-  doc.documentElement.style.setProperty('--caption-surface-alpha', alphaText);
-  if (doc.body) {
-    doc.body.style.setProperty('--caption-surface-alpha', alphaText);
-    doc.body.style.background = 'transparent';
+  const parts = opacityParts(opacity);
+  const isForeign = doc !== document;
+
+  applyOpacityVars(doc.documentElement.style, parts);
+  if (isForeign) {
+    doc.documentElement.style.background = 'transparent';
+    doc.documentElement.style.colorScheme = 'normal';
   }
+  if (doc.body) {
+    applyOpacityVars(doc.body.style, parts);
+    doc.body.style.background = 'transparent';
+    if (isForeign) doc.body.style.colorScheme = 'normal';
+  }
+
   let tag = doc.getElementById(LIVE_STYLE_ID) as HTMLStyleElement | null;
   if (!tag) {
     tag = doc.createElement('style');
     tag.id = LIVE_STYLE_ID;
     doc.head.appendChild(tag);
   }
-  tag.textContent = [
-    `.caption-float{background:${background}!important;--caption-surface-alpha:${alphaText}}`,
-    `.caption-overlay{--caption-surface-alpha:${alphaText}}`,
-  ].join('');
+
+  const rules = [
+    `:root{--caption-surface-alpha:${parts.alphaText};--caption-chrome-opacity:${parts.chromeText};--caption-window-opacity:${parts.alphaText}}`,
+    `.caption-float{background:transparent!important;--caption-surface-alpha:${parts.alphaText};--caption-chrome-opacity:${parts.chromeText}}`,
+    `.caption-float-glass{background:${parts.wash}!important}`,
+    `.caption-float-bar{opacity:${parts.chromeText}}`,
+    `.caption-overlay{background:transparent!important;--caption-surface-alpha:${parts.alphaText};box-shadow:0 12px 28px rgb(0 0 0 / ${parts.shadowAlpha})}`,
+  ];
+  if (isForeign) {
+    rules.unshift(
+      'html,body,#caption-root{background:transparent!important;color-scheme:normal!important}',
+      '@media (display-mode: picture-in-picture){html,body,#caption-root{background:transparent!important}}',
+    );
+  }
+  tag.textContent = rules.join('');
+
   if (root) {
-    root.style.setProperty('--caption-surface-alpha', alphaText);
-    root.style.background = background;
+    applyOpacityVars(root.style, parts);
+    root.style.background = 'transparent';
   }
 }
 
@@ -102,9 +140,10 @@ function mountCaptionDocument(target: Window, theme: string, opacity: number): H
   });
   const base = doc.createElement('style');
   base.textContent = [
-    'html,body{margin:0;height:100%;background:transparent!important;color-scheme:dark}',
+    'html,body{margin:0;height:100%;background:transparent!important;color-scheme:normal!important}',
     'body{overflow:hidden}',
-    '#caption-root{height:100%;background:transparent}',
+    '#caption-root{height:100%;background:transparent!important}',
+    '@media (display-mode: picture-in-picture){html,body,#caption-root{background:transparent!important}}',
   ].join('');
   doc.head.appendChild(base);
   doc.body.replaceChildren();
@@ -143,9 +182,9 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     const doc = mount?.ownerDocument;
     if (doc && doc !== document) writeCaptionOpacity(doc, opacity, floatRef.current);
     else if (floatRef.current) {
-      const { alphaText, background } = opacityAlpha(opacity);
-      floatRef.current.style.setProperty('--caption-surface-alpha', alphaText);
-      floatRef.current.style.background = background;
+      const parts = opacityParts(opacity);
+      applyOpacityVars(floatRef.current.style, parts);
+      floatRef.current.style.background = 'transparent';
     }
   }, [mount, opacity, kind]);
 
@@ -225,9 +264,9 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
     const doc = mount?.ownerDocument;
     if (doc && doc !== document) writeCaptionOpacity(doc, value, floatRef.current);
     else if (floatRef.current) {
-      const { alphaText, background } = opacityAlpha(value);
-      floatRef.current.style.setProperty('--caption-surface-alpha', alphaText);
-      floatRef.current.style.background = background;
+      const parts = opacityParts(value);
+      applyOpacityVars(floatRef.current.style, parts);
+      floatRef.current.style.background = 'transparent';
     }
   };
 
@@ -244,6 +283,8 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
       onRetry={onRetry}
     />
   );
+
+  const parts = opacityParts(opacity);
 
   return (
     <>
@@ -270,7 +311,11 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
       {kind === 'overlay' ? createPortal(
         <div
           className="caption-overlay"
-          style={{ ['--caption-surface-alpha' as string]: opacityAlpha(opacity).alphaText }}
+          style={{
+            ['--caption-surface-alpha' as string]: parts.alphaText,
+            ['--caption-chrome-opacity' as string]: parts.chromeText,
+            ['--caption-window-opacity' as string]: parts.alphaText,
+          }}
         >
           {surface}
         </div>,
@@ -303,7 +348,7 @@ function CaptionSurface({
   onRetry: (segmentId: number) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const { alphaText, background } = opacityAlpha(opacity);
+  const parts = opacityParts(opacity);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -318,20 +363,24 @@ function CaptionSurface({
   useEffect(() => {
     const root = floatRef.current;
     if (!root) return;
-    root.style.setProperty('--caption-surface-alpha', alphaText);
-    root.style.background = background;
+    const next = opacityParts(opacity);
+    applyOpacityVars(root.style, next);
+    root.style.background = 'transparent';
     writeCaptionOpacity(root.ownerDocument, opacity, root);
-  }, [alphaText, background, floatRef, opacity]);
+  }, [floatRef, opacity]);
 
   return (
     <div
       ref={floatRef}
       className="caption-float"
       style={{
-        ['--caption-surface-alpha' as string]: alphaText,
-        background,
+        ['--caption-surface-alpha' as string]: parts.alphaText,
+        ['--caption-chrome-opacity' as string]: parts.chromeText,
+        ['--caption-window-opacity' as string]: parts.alphaText,
+        background: 'transparent',
       }}
     >
+      <div className="caption-float-glass" aria-hidden="true" />
       <div className="caption-float-bar">
         <strong>실시간 자막</strong>
         <label className="caption-opacity is-on-dark">
@@ -359,8 +408,11 @@ function CaptionSurface({
           <CaptionLine key={segment.id} segment={segment} mode={mode} fontSize={fontSize} onRetry={onRetry} />
         ))}
       </div>
+      {kind === 'pip' && (
+        <p className="caption-float-note">OS·브라우저 창 테두리(제목 표시줄)는 투명해지지 않을 수 있습니다. 창 안 자막·조작 영역만 불투명도로 비칩니다.</p>
+      )}
       {kind === 'popup' && (
-        <p className="caption-float-note">이 브라우저는 다른 앱 위에 고정하지 못합니다. 창을 통화 화면 위에 두세요. Chrome 또는 Edge에서는 자막 창이 위에 유지됩니다.</p>
+        <p className="caption-float-note">이 브라우저는 다른 앱 위에 고정하지 못하고, 창 프레임도 투명해지지 않을 수 있습니다. 창을 통화 화면 위에 두세요. Chrome 또는 Edge에서는 자막 창이 위에 유지됩니다.</p>
       )}
       {kind === 'overlay' && (
         <p className="caption-float-note">이 브라우저에서는 페이지 안에만 겹칩니다. 영상 통화 중에는 Chrome 또는 Edge에서 자막 창을 여세요.</p>

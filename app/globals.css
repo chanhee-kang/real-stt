@@ -790,7 +790,7 @@ html[data-theme="dark"] .file-pick::file-selector-button {
   height: min(18rem, 42vh);
   overflow: hidden;
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: 0 12px 28px rgb(0 0 0 / calc(var(--caption-surface-alpha, 0.7) * 0.55));
   background: transparent;
 }
 
@@ -805,13 +805,31 @@ html[data-theme="dark"] .file-pick::file-selector-button {
 }
 
 .caption-float {
+  position: relative;
+  isolation: isolate;
   display: flex;
   height: 100%;
   min-height: 0;
   flex-direction: column;
   color: #fff;
   padding: 0.75rem 1rem 0.85rem;
-  background: rgb(20 33 61 / var(--caption-surface-alpha, 0.7));
+  background: transparent;
+}
+
+/* Full-window wash — opacity applies to the whole caption surface, not a nested card. */
+.caption-float-glass {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: rgb(17 17 17 / var(--caption-surface-alpha, 0.7));
+}
+
+.caption-float-bar,
+.caption-float-lines,
+.caption-float-note {
+  position: relative;
+  z-index: 1;
 }
 
 .caption-float-bar {
@@ -820,11 +838,15 @@ html[data-theme="dark"] .file-pick::file-selector-button {
   align-items: center;
   gap: 0.5rem 0.75rem;
   margin-bottom: 0.45rem;
+  opacity: var(--caption-chrome-opacity, 1);
 }
 
 .caption-float-bar strong {
   font-size: var(--text-sm);
   font-weight: 600;
+  text-shadow:
+    0 0 3px rgb(0 0 0 / 0.95),
+    0 1px 2px rgb(0 0 0 / 0.85);
 }
 
 .caption-float-close {
@@ -833,6 +855,9 @@ html[data-theme="dark"] .file-pick::file-selector-button {
   background: transparent;
   color: #fff;
   font-size: var(--text-sm);
+  text-shadow:
+    0 0 3px rgb(0 0 0 / 0.95),
+    0 1px 2px rgb(0 0 0 / 0.85);
 }
 
 .caption-float-lines {
@@ -843,19 +868,27 @@ html[data-theme="dark"] .file-pick::file-selector-button {
 
 .caption-float-empty,
 .caption-float-note {
-  color: rgb(255 255 255 / 72%);
+  color: rgb(255 255 255 / 82%);
   font-size: var(--text-xs);
   line-height: 1.5;
+  text-shadow:
+    0 0 3px rgb(0 0 0 / 0.95),
+    0 1px 2px rgb(0 0 0 / 0.85),
+    0 0 10px rgb(0 0 0 / 0.45);
 }
 
 .caption-float-line {
   margin-bottom: 0.85rem;
   line-height: 1.55;
+  text-shadow:
+    0 0 3px rgb(0 0 0 / 0.95),
+    0 1px 2px rgb(0 0 0 / 0.9),
+    0 0 12px rgb(0 0 0 / 0.5);
 }
 
 .caption-float-speaker {
   margin-bottom: 0.2rem;
-  color: rgb(255 255 255 / 65%);
+  color: rgb(255 255 255 / 72%);
   font-size: 0.75em;
 }
 
