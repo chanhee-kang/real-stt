@@ -55,7 +55,7 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
         </label>
         {fileName && <p className="max-w-[14rem] truncate text-xs text-muted">{fileName}</p>}
       </div>
-      <div className="relative overflow-hidden rounded-[var(--radius-md)] bg-navy">
+      <div className="relative overflow-hidden rounded-[var(--radius-md)] bg-black">
         <video
           ref={videoRef}
           controls
@@ -64,14 +64,14 @@ export function FileStage({ videoRef, partial, overlaySource, overlayTranslation
           onError={() => onCodecError('이 브라우저는 파일의 코덱을 재생할 수 없습니다. H.264/AAC mp4를 사용하세요.')}
           className="aspect-video w-full bg-black"
         />
-        <div className="pointer-events-none absolute inset-x-0 bottom-16 bg-navy/90 px-3 py-2 text-paper">
+        <div className="pointer-events-none absolute inset-x-0 bottom-16 bg-black/80 px-3 py-2 text-white">
           {!partial && overlaySpeaker && (
-            <p className="mb-1 text-[0.6875rem] tracking-[0.08em] text-paper/70">{overlaySpeaker}</p>
+            <p className="mb-1 text-[0.6875rem] tracking-[0.08em] text-white/70">{overlaySpeaker}</p>
           )}
           {overlayTranslation && (
             <p className="text-base leading-snug">{overlayTranslation}</p>
           )}
-          <p className={partial || !overlayTranslation ? 'text-sm italic text-paper/70' : 'mt-1 text-xs text-paper/70'}>
+          <p className={partial || !overlayTranslation ? 'text-sm italic text-white/70' : 'mt-1 text-xs text-white/70'}>
             {overlaySource || '자막이 여기 표시됩니다'}
           </p>
         </div>

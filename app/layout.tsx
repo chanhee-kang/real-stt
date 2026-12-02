@@ -6,7 +6,7 @@ import "@fontsource/pretendard/500.css";
 import "@fontsource/pretendard/600.css";
 import "./globals.css";
 
-const themeBoot = `try{var t=localStorage.getItem('lt.theme');document.documentElement.dataset.theme=t==='light'?'light':'dark'}catch(e){document.documentElement.dataset.theme='dark'}`;
+const themeBoot = `try{var t=localStorage.getItem('lt.theme');document.documentElement.dataset.theme=t==='dark'?'dark':'light'}catch(e){document.documentElement.dataset.theme='light'}`;
 
 export const metadata: Metadata = {
   title: "실시간 번역",
@@ -18,14 +18,14 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f4f5f7" },
-    { media: "(prefers-color-scheme: dark)", color: "#101826" },
+    { media: "(prefers-color-scheme: light)", color: "#f5f6f8" },
+    { media: "(prefers-color-scheme: dark)", color: "#121417" },
   ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="ko" data-theme="dark" className="h-full antialiased">
+    <html lang="ko" data-theme="light" className="h-full antialiased">
       <body className="flex min-h-dvh flex-col bg-paper text-ink">
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
         <ThemeSync />

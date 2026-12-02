@@ -3,24 +3,24 @@
 @theme {
   --font-sans: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --font-text: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
-  /* Otter/Notion/Linear: navy brand, blue accent, clean grays */
+  /* Light-professional desk: gray/white surfaces; navy text/chrome; blue sparse */
   --color-ink: #14213d;
-  --color-paper: #f4f5f7;
-  --color-line: #e3e6eb;
-  --color-muted: #667085;
+  --color-paper: #f5f6f8;
+  --color-line: #e5e7eb;
+  --color-muted: #6b7280;
   --color-accent: #2f6fed;
   --color-record: #d92d20;
-  --color-soft: #eef0f4;
+  --color-soft: #eef0f3;
   --color-primary: #2f6fed;
   --color-on-primary: #ffffff;
-  --color-primary-container: #e8eefc;
+  --color-primary-container: #eef3fc;
   --color-surface: #ffffff;
   --color-navy: #14213d;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 12px;
-  --shadow-1: 0 1px 2px rgb(20 33 61 / 5%), 0 1px 3px rgb(20 33 61 / 3%);
-  --shadow-2: 0 6px 18px rgb(20 33 61 / 7%), 0 2px 6px rgb(20 33 61 / 4%);
+  --shadow-1: 0 1px 2px rgb(20 33 61 / 4%), 0 1px 3px rgb(20 33 61 / 3%);
+  --shadow-2: 0 6px 16px rgb(20 33 61 / 6%), 0 2px 6px rgb(20 33 61 / 4%);
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
@@ -28,22 +28,22 @@
   --text-xl: 1.375rem;
 }
 
-/* Navy-led dark (product default): softer hierarchy, less neon contrast */
+/* Optional dark: charcoal grays — never fill the desk with brand navy */
 html[data-theme="dark"] {
-  --color-ink: #e6ebf3;
-  --color-paper: #101826;
-  --color-line: #2a3344;
-  --color-muted: #94a0b4;
-  --color-accent: #2f6fed;
+  --color-ink: #e8eaed;
+  --color-paper: #121417;
+  --color-line: #2c3038;
+  --color-muted: #9aa3b2;
+  --color-accent: #4d82f0;
   --color-record: #f04438;
-  --color-soft: #1a2333;
+  --color-soft: #1c1f26;
   --color-primary: #2f6fed;
   --color-on-primary: #ffffff;
-  --color-primary-container: #1c2f52;
-  --color-surface: #171f2e;
+  --color-primary-container: #243044;
+  --color-surface: #1a1d24;
   --color-navy: #14213d;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 22%), 0 1px 3px rgb(0 0 0 / 16%);
-  --shadow-2: 0 8px 20px rgb(0 0 0 / 28%), 0 2px 8px rgb(0 0 0 / 18%);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 28%), 0 1px 3px rgb(0 0 0 / 18%);
+  --shadow-2: 0 8px 20px rgb(0 0 0 / 32%), 0 2px 8px rgb(0 0 0 / 20%);
   color-scheme: dark;
 }
 
@@ -134,9 +134,9 @@ input[type="range"] {
 }
 
 html[data-theme="dark"] .app-brand-mark {
-  background: var(--color-navy);
-  color: #fff;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, #fff 12%, transparent);
+  background: transparent;
+  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
 .app-brand-name {
@@ -665,8 +665,9 @@ html[data-theme="dark"] .app-brand-mark {
 }
 
 html[data-theme="dark"] .file-pick::file-selector-button {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
+  background: var(--color-soft);
+  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
 .export-menu {
@@ -945,8 +946,8 @@ html[data-theme="dark"] .file-pick::file-selector-button {
 }
 
 html[data-theme="dark"] .solid {
-  background: var(--color-primary);
-  color: #fff;
+  background: var(--color-ink);
+  color: var(--color-paper);
 }
 
 .solid:disabled {
