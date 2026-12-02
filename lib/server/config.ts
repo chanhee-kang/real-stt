@@ -1,12 +1,14 @@
 export type PublicConfig = {
   elevenlabsConfigured: boolean;
   anthropicConfigured: boolean;
+  deeplConfigured: boolean;
 };
 
 export function readPublicConfig(): PublicConfig {
   return {
     elevenlabsConfigured: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
     anthropicConfigured: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+    deeplConfigured: Boolean(process.env.DEEPL_API_KEY?.trim()),
   };
 }
 

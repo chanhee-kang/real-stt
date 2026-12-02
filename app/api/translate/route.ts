@@ -1,6 +1,7 @@
 import Anthropic, { type AnthropicError } from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { renderGlossary, renderSystemPrompt, renderUserTurn } from '@/lib/translate/prompt';
+import { deeplFailureNotice, translateWithDeepL } from '@/lib/translate/deepl';
+import { renderGlossary, renderPolishSystemPrompt, renderSystemPrompt, renderUserTurn } from '@/lib/translate/prompt';
 import { recordUsage, withUser } from '@/lib/server/auth';
 import {
   FALLBACK_QUALITY_MODEL,
@@ -35,6 +36,7 @@ type MessageStream = ReturnType<Anthropic['messages']['stream']>;
 type CaptionPump = {
   chunks: Uint8Array[];
   text: string;
+  draft: string;
   done: boolean;
   error: string | null;
   notify: (() => void) | null;
@@ -162,7 +164,7 @@ function sseEvent(payload: unknown): Uint8Array {
 }
 
 function createPump(): CaptionPump {
-  return { chunks: [], text: '', done: false, error: null, notify: null };
+  return { chunks: [], text: '', draft: '', done: false, error: null, notify: null };
 }
 
 function wake(pump: CaptionPump): void {
@@ -171,18 +173,39 @@ function wake(pump: CaptionPump): void {
   notify?.();
 }
 
-function attachPump(stream: MessageStream, pump: CaptionPump, apiKey: string): () => void {
+function pushEvent(pump: CaptionPump, payload: unknown): void {
+  pump.chunks.push(sseEvent(payload));
+  wake(pump);
+}
+
+function attachPump(stream: MessageStream, pump: CaptionPump, apiKey: string, mode: 'delta' | 'replace'): () => void {
+  let polished = '';
   const onText = (delta: string) => {
+    if (mode === 'replace') {
+      polished += delta;
+      pump.text = polished;
+      pushEvent(pump, { replace: polished });
+      return;
+    }
     pump.text += delta;
-    pump.chunks.push(sseEvent({ delta }));
-    wake(pump);
+    pushEvent(pump, { delta });
   };
   const onError = (error: AnthropicError) => {
+    // DeepL draft already on screen — keep it instead of failing the segment.
+    if (pump.draft && !pump.text.trim()) pump.text = pump.draft;
+    if (pump.draft && pump.text.trim()) {
+      console.error('translate.polish_failed', upstreamError(error, apiKey).message.slice(0, 160));
+      pushEvent(pump, { notice: 'Haiku 다듬기에 실패해 DeepL 초안을 유지합니다.' });
+      pump.done = true;
+      wake(pump);
+      return;
+    }
     if (!pump.error) pump.error = upstreamError(error, apiKey).message;
     pump.done = true;
     wake(pump);
   };
   const onEnd = () => {
+    if (mode === 'replace' && pump.draft && !pump.text.trim()) pump.text = pump.draft;
     pump.done = true;
     wake(pump);
   };
@@ -209,7 +232,7 @@ function captionStream(
       let stream: MessageStream | null = null;
       try {
         stream = await boot;
-        if (!stream) {
+        if (!stream && !pump.done && !pump.text.trim() && !pump.draft) {
           controller.close();
           return;
         }
@@ -232,6 +255,12 @@ function captionStream(
         controller.close();
       } catch (error) {
         try {
+          if (pump.draft && !pump.text.trim()) {
+            controller.enqueue(sseEvent({ replace: pump.draft }));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+            return;
+          }
           controller.enqueue(sseEvent({ error: upstreamError(error, apiKey).message }));
           controller.close();
         } catch {
@@ -246,11 +275,12 @@ export async function POST(request: Request) {
   return withUser(async (user) => {
     const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
     if (!apiKey) throw new HttpError(503, MISSING_KEY, 'not_configured');
+    const deeplKey = process.env.DEEPL_API_KEY?.trim() || '';
     const body = await readJson(request, bodySchema);
     if (body.text.length <= 2) throw new HttpError(400, '번역할 문장이 너무 짧습니다.', 'bad_request');
     const sessionId = assertUuid(body.sessionId, 'sessionId');
 
-    // Soft side work only — never await DB / rate-limit before Claude + SSE headers.
+    // Soft side work only — never await DB / rate-limit before DeepL/Claude + SSE headers.
     void softRateLimit(user.id);
     void loadGlossary().catch(() => undefined);
     const ownership = optionalRows<{ user_id: string }>(`SELECT user_id FROM sessions WHERE id = $1`, [sessionId]);
@@ -270,37 +300,44 @@ export async function POST(request: Request) {
     let activeStream: MessageStream | null = null;
     let forbidden = false;
 
-    // Kick Haiku immediately; ownership is checked in parallel and aborts if mismatched.
-    const caption = openCaption(anthropic, requested, fallback, quality, requestBody, glossary, apiKey, request.signal, pump);
     void ownership.then((owned) => {
       if (!owned[0] || owned[0].user_id === user.id) return;
       forbidden = true;
       if (activeStream) abortStream(activeStream);
     });
 
-    const boot = caption.then((opened) => {
-      if (forbidden) {
-        if (opened) abortStream(opened.stream);
-        throw new HttpError(404, '세션을 찾지 못했습니다.', 'not_found');
-      }
-      if (!opened) return null;
-      activeStream = opened.stream;
-      void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
-        const detail = error instanceof Error ? error.message : 'usage';
-        console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
-      });
-      void opened.stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
-        const usage = finalMessage.usage;
-        console.info('translate.usage', {
-          model: opened.model,
-          segmentId: body.segmentId,
-          input_tokens: usage.input_tokens,
-          output_tokens: usage.output_tokens,
-          cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
-          cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+    const boot = runPipeline({
+      anthropic,
+      requested,
+      fallback,
+      quality,
+      body: requestBody,
+      glossary,
+      apiKey,
+      deeplKey,
+      signal: request.signal,
+      pump,
+      forbidden: () => forbidden,
+      onStream: (stream) => {
+        activeStream = stream;
+      },
+      onUsage: (model, stream) => {
+        void recordUsage({ userId: user.id, sessionId, kind: 'translate' }).catch((error: unknown) => {
+          const detail = error instanceof Error ? error.message : 'usage';
+          console.error('translate.usage_write', sanitizeDatabaseDetail(detail));
         });
-      }).catch(() => {});
-      return opened.stream;
+        void stream.finalMessage().then((finalMessage: Awaited<ReturnType<MessageStream['finalMessage']>>) => {
+          const usage = finalMessage.usage;
+          console.info('translate.usage', {
+            model,
+            segmentId: body.segmentId,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+          });
+        }).catch(() => {});
+      },
     });
 
     request.signal.addEventListener('abort', () => {
@@ -322,45 +359,144 @@ export async function POST(request: Request) {
   });
 }
 
-async function openCaption(
-  anthropic: Anthropic,
-  requested: string,
-  fallback: string,
-  quality: boolean,
-  body: TranslateBody,
-  glossary: { src: string; tgt: string }[],
-  apiKey: string,
-  signal: AbortSignal,
-  pump: CaptionPump,
-): Promise<{ stream: MessageStream; model: string } | null> {
-  let model = requested;
-  let stream = openStream(anthropic, model, body, glossary, quality);
-  let detach = attachPump(stream, pump, apiKey);
+async function runPipeline(input: {
+  anthropic: Anthropic;
+  requested: string;
+  fallback: string;
+  quality: boolean;
+  body: TranslateBody;
+  glossary: { src: string; tgt: string }[];
+  apiKey: string;
+  deeplKey: string;
+  signal: AbortSignal;
+  pump: CaptionPump;
+  forbidden: () => boolean;
+  onStream: (stream: MessageStream) => void;
+  onUsage: (model: string, stream: MessageStream) => void;
+}): Promise<MessageStream | null> {
+  const { body, pump, signal } = input;
+  let draft = '';
+
+  if (input.deeplKey) {
+    try {
+      const contextHint = body.context
+        .map((pair) => pair.translation ? `${pair.source} → ${pair.translation}` : pair.source)
+        .join('\n');
+      draft = await translateWithDeepL({
+        apiKey: input.deeplKey,
+        text: body.text,
+        sourceLang: body.sourceLang,
+        targetLang: body.targetLang,
+        context: contextHint,
+        signal,
+      });
+      if (signal.aborted || input.forbidden()) return null;
+      pump.draft = draft;
+      pump.text = draft;
+      pushEvent(pump, { delta: draft });
+      console.info('translate.deepl', { segmentId: body.segmentId, chars: draft.length });
+    } catch (error) {
+      if (signal.aborted || input.forbidden()) return null;
+      const notice = deeplFailureNotice(error);
+      console.error('translate.deepl_failed', notice.slice(0, 200));
+      pushEvent(pump, { notice });
+      draft = '';
+    }
+  }
+
+  if (input.forbidden()) return null;
+
+  const mode = draft ? 'replace' as const : 'delta' as const;
+  const opened = await openCaption({
+    anthropic: input.anthropic,
+    requested: input.requested,
+    fallback: input.fallback,
+    quality: input.quality,
+    body,
+    glossary: input.glossary,
+    apiKey: input.apiKey,
+    signal,
+    pump,
+    mode,
+    draft,
+  });
+  if (!opened) {
+    if (draft) {
+      pump.text = draft;
+      pump.done = true;
+      wake(pump);
+    }
+    return null;
+  }
+  if (input.forbidden()) {
+    abortStream(opened.stream);
+    if (draft) {
+      pump.text = draft;
+      pump.done = true;
+      wake(pump);
+    }
+    return null;
+  }
+  input.onStream(opened.stream);
+  input.onUsage(opened.model, opened.stream);
+  return opened.stream;
+}
+
+async function openCaption(input: {
+  anthropic: Anthropic;
+  requested: string;
+  fallback: string;
+  quality: boolean;
+  body: TranslateBody;
+  glossary: { src: string; tgt: string }[];
+  apiKey: string;
+  signal: AbortSignal;
+  pump: CaptionPump;
+  mode: 'delta' | 'replace';
+  draft: string;
+}): Promise<{ stream: MessageStream; model: string } | null> {
+  let model = input.requested;
+  let stream = openStream(input.anthropic, model, input.body, input.glossary, input.quality, input.draft);
+  let detach = attachPump(stream, input.pump, input.apiKey, input.mode);
   try {
     await stream.withResponse();
   } catch (error) {
     detach();
     abortStream(stream);
-    if (signal.aborted) return null;
-    if (!isModelRejected(error) || model === fallback) {
-      if (isModelRejected(error)) throw invalidModelError(quality);
-      throw upstreamError(error, apiKey);
+    if (input.signal.aborted) return null;
+    if (!isModelRejected(error) || model === input.fallback) {
+      if (input.draft) {
+        input.pump.text = input.draft;
+        pushEvent(input.pump, { notice: 'Haiku 다듬기에 실패해 DeepL 초안을 유지합니다.' });
+        input.pump.done = true;
+        wake(input.pump);
+        return null;
+      }
+      if (isModelRejected(error)) throw invalidModelError(input.quality);
+      throw upstreamError(error, input.apiKey);
     }
     console.error('translate.model_rejected', model);
-    model = fallback;
-    stream = openStream(anthropic, model, body, glossary, quality);
-    detach = attachPump(stream, pump, apiKey);
+    model = input.fallback;
+    stream = openStream(input.anthropic, model, input.body, input.glossary, input.quality, input.draft);
+    detach = attachPump(stream, input.pump, input.apiKey, input.mode);
     try {
       await stream.withResponse();
     } catch (retryError) {
       detach();
       abortStream(stream);
-      if (signal.aborted) return null;
-      if (isModelRejected(retryError)) throw invalidModelError(quality);
-      throw upstreamError(retryError, apiKey);
+      if (input.signal.aborted) return null;
+      if (input.draft) {
+        input.pump.text = input.draft;
+        pushEvent(input.pump, { notice: 'Haiku 다듬기에 실패해 DeepL 초안을 유지합니다.' });
+        input.pump.done = true;
+        wake(input.pump);
+        return null;
+      }
+      if (isModelRejected(retryError)) throw invalidModelError(input.quality);
+      throw upstreamError(retryError, input.apiKey);
     }
   }
-  if (signal.aborted) {
+  if (input.signal.aborted) {
     detach();
     abortStream(stream);
     return null;
@@ -374,12 +510,16 @@ function openStream(
   body: TranslateBody,
   glossary: { src: string; tgt: string }[],
   quality: boolean,
+  draft: string,
 ): MessageStream {
   const glossaryText = renderGlossary(glossary);
+  const polish = Boolean(draft.trim());
   const system: Anthropic.TextBlockParam[] = [
     {
       type: 'text',
-      text: renderSystemPrompt(body.targetLang, body.style ?? 'da'),
+      text: polish
+        ? renderPolishSystemPrompt(body.targetLang, body.style ?? 'da')
+        : renderSystemPrompt(body.targetLang, body.style ?? 'da'),
       cache_control: { type: 'ephemeral' },
     },
   ];
@@ -402,6 +542,7 @@ function openStream(
         sourceLang: body.sourceLang || 'auto',
         targetLang: body.targetLang,
         context: body.context,
+        draft: polish ? draft : undefined,
       }),
     }],
   });

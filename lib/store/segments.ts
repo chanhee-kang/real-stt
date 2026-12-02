@@ -33,6 +33,7 @@ type SegmentState = {
   remapSpeaker: (fromId: string, toId: string, label: string) => void;
   patch: (id: number, partial: Partial<Segment>) => void;
   appendTranslation: (id: number, delta: string) => void;
+  replaceTranslation: (id: number, text: string) => void;
   setTranslation: (id: number, text: string) => void;
   markFailed: (id: number, message: string) => void;
 };
@@ -183,6 +184,15 @@ export const useSegmentStore = create<SegmentState>((set, get) => ({
         if (segment.id !== id) return segment;
         const status = segment.status === 'committed' || segment.status === 'partial' ? 'translating' : segment.status;
         return { ...segment, status, translatedText: segment.translatedText + delta };
+      }),
+    });
+  },
+  replaceTranslation: (id, text) => {
+    set({
+      segments: get().segments.map((segment) => {
+        if (segment.id !== id) return segment;
+        const status = segment.status === 'done' ? 'done' : 'translating';
+        return { ...segment, status, translatedText: text, errorMessage: undefined };
       }),
     });
   },

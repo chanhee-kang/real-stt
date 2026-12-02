@@ -194,6 +194,8 @@ export function useLiveSession(options: LiveSessionOptions) {
           translation: segment.status === 'done' && segment.translatedText ? segment.translatedText : undefined,
         })),
       onDelta: (segmentId, delta) => useSegmentStore.getState().appendTranslation(segmentId, delta),
+      onReplace: (segmentId, text) => useSegmentStore.getState().replaceTranslation(segmentId, text),
+      onNotice: (message) => setNotice(message),
       onFirstToken: (segmentId, at) => {
         useSegmentStore.getState().patch(segmentId, { firstTokenAt: at });
         const draft = draftsRef.current.get(segmentId);

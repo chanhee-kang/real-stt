@@ -1,6 +1,6 @@
 # 실시간 번역
 
-브라우저에서 마이크, 탭 오디오, 시스템 오디오, 로컬 파일을 받아 ElevenLabs Scribe로 실시간 전사하고 Claude로 문장 단위 번역합니다. 브라우저는 ElevenLabs WebSocket에 직접 붙고, 서버는 일회용 토큰 발급과 Claude SSE 프록시만 합니다. API 키는 서버 환경변수에만 둡니다.
+브라우저에서 마이크, 탭 오디오, 시스템 오디오, 로컬 파일을 받아 ElevenLabs Scribe로 실시간 전사합니다. 문장이 확정되면 DeepL(`DEEPL_API_KEY`)이 먼저 번역해 자막을 띄우고, Claude Haiku가 맥락·용어집으로 다듬어 교체합니다. DeepL이 없거나 실패하면 Haiku만 사용합니다. 브라우저는 ElevenLabs WebSocket에 직접 붙고, 서버는 토큰 발급과 번역 SSE 프록시만 합니다. API 키는 서버 환경변수에만 둡니다.
 
 ## 실행
 
@@ -19,7 +19,7 @@ npm run dev
 
 개발 서버: http://127.0.0.1:3000
 
-`ELEVENLABS_API_KEY`와 `ANTHROPIC_API_KEY`가 비어 있으면 화면은 열리지만 실시간 전사는 시작되지 않습니다. 키를 지어내지 않습니다.
+`ELEVENLABS_API_KEY`와 `ANTHROPIC_API_KEY`가 비어 있으면 화면은 열리지만 실시간 전사는 시작되지 않습니다. `DEEPL_API_KEY`는 선택이며 Free(`:fx`)·Pro 모두 됩니다. 키를 지어내지 않습니다.
 
 ## 인증
 

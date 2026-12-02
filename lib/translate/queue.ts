@@ -21,6 +21,8 @@ type QueueOptions = {
   setQuality: (value: boolean) => void;
   onQualityDowngrade: () => void;
   onDelta: (segmentId: number, delta: string) => void;
+  onReplace: (segmentId: number, text: string) => void;
+  onNotice?: (message: string) => void;
   onFirstToken: (segmentId: number, at: number) => void;
   onDone: (segmentId: number, text: string) => void;
   onFailed: (segmentId: number, info: { retryable: boolean; message: string }) => void;
@@ -170,16 +172,35 @@ export function createTranslateQueue(options: QueueOptions): TranslateQueue {
                 finished = true;
                 break;
               }
-              let parsed: { delta?: string; error?: string };
+              let parsed: { delta?: string; replace?: string; notice?: string; error?: string };
               try {
-                parsed = JSON.parse(data) as { delta?: string; error?: string };
+                parsed = JSON.parse(data) as { delta?: string; replace?: string; notice?: string; error?: string };
               } catch {
                 fail(job, '번역 응답을 읽지 못했습니다.', true);
                 return;
               }
               if (parsed.error) {
+                // Keep a DeepL draft already shown instead of wiping the caption.
+                if (raw.trim()) {
+                  options.onNotice?.(parsed.error);
+                  finished = true;
+                  break;
+                }
                 fail(job, parsed.error, true);
                 return;
+              }
+              if (parsed.notice) {
+                options.onNotice?.(parsed.notice);
+              }
+              if (typeof parsed.replace === 'string') {
+                if (!sawToken) {
+                  sawToken = true;
+                  if (timer) clearTimeout(timer);
+                  options.onFirstToken(job.segmentId, Date.now());
+                }
+                raw = parsed.replace;
+                options.onReplace(job.segmentId, parsed.replace);
+                continue;
               }
               if (!parsed.delta) continue;
               if (!sawToken) {

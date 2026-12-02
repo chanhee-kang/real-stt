@@ -140,6 +140,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   const [configReady, setConfigReady] = useState(false);
   const [elevenlabsConfigured, setElevenlabsConfigured] = useState(initialElevenlabs);
   const [anthropicConfigured, setAnthropicConfigured] = useState(initialAnthropic);
+  const [deeplConfigured, setDeeplConfigured] = useState(false);
   const [elapsedExtra, setElapsedExtra] = useState(0);
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -190,12 +191,13 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
     void fetch('/api/config', { cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) return null;
-        return response.json() as Promise<{ elevenlabsConfigured?: boolean; anthropicConfigured?: boolean }>;
+        return response.json() as Promise<{ elevenlabsConfigured?: boolean; anthropicConfigured?: boolean; deeplConfigured?: boolean }>;
       })
       .then((body) => {
         if (cancelled || !body) return;
         setElevenlabsConfigured(Boolean(body.elevenlabsConfigured));
         setAnthropicConfigured(Boolean(body.anthropicConfigured));
+        setDeeplConfigured(Boolean(body.deeplConfigured));
         setConfigReady(true);
       })
       .catch(() => undefined);
@@ -388,6 +390,11 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
                 가 서버에 없습니다. 화면은 열리지만 실시간 전사와 번역은 시작되지 않고, 가짜 자막을 만들지 않습니다. 키는 브라우저로 보내지 않습니다.
               </p>
             </div>
+          )}
+          {configReady && elevenlabsConfigured && anthropicConfigured && !deeplConfigured && (
+            <p className="note">
+              DEEPL_API_KEY가 없어 Haiku만으로 번역합니다. DeepL을 넣으면 확정 문장을 먼저 자막에 띄운 뒤 Haiku가 다듬습니다.
+            </p>
           )}
           {codecError && <p className="note is-error">{codecError}</p>}
           {session.error && (
