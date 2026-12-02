@@ -3,23 +3,24 @@
 @theme {
   --font-sans: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --font-text: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  /* Otter/Notion/Linear: navy brand, blue accent, clean grays */
   --color-ink: #14213d;
-  --color-paper: #f5f7fb;
-  --color-line: #e2e8f2;
-  --color-muted: #6b7a90;
+  --color-paper: #f4f5f7;
+  --color-line: #e3e6eb;
+  --color-muted: #667085;
   --color-accent: #2f6fed;
-  --color-record: #e11d48;
-  --color-soft: #eef2f8;
+  --color-record: #d92d20;
+  --color-soft: #eef0f4;
   --color-primary: #2f6fed;
   --color-on-primary: #ffffff;
-  --color-primary-container: #e8effc;
+  --color-primary-container: #e8eefc;
   --color-surface: #ffffff;
   --color-navy: #14213d;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 12px;
-  --shadow-1: 0 1px 2px rgb(20 33 61 / 6%), 0 1px 3px rgb(20 33 61 / 4%);
-  --shadow-2: 0 4px 16px rgb(20 33 61 / 8%), 0 2px 6px rgb(20 33 61 / 5%);
+  --shadow-1: 0 1px 2px rgb(20 33 61 / 5%), 0 1px 3px rgb(20 33 61 / 3%);
+  --shadow-2: 0 6px 18px rgb(20 33 61 / 7%), 0 2px 6px rgb(20 33 61 / 4%);
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
@@ -27,21 +28,22 @@
   --text-xl: 1.375rem;
 }
 
-/* Navy-led dark (product default) */
+/* Navy-led dark (product default): softer hierarchy, less neon contrast */
 html[data-theme="dark"] {
-  --color-ink: #e8eef8;
-  --color-paper: #0f1729;
-  --color-line: #243047;
-  --color-muted: #8b9bb3;
-  --color-accent: #4d86f5;
-  --color-soft: #182338;
-  --color-primary: #4d86f5;
-  --color-on-primary: #0a1224;
-  --color-primary-container: #1a2f55;
-  --color-surface: #14213d;
+  --color-ink: #e6ebf3;
+  --color-paper: #101826;
+  --color-line: #2a3344;
+  --color-muted: #94a0b4;
+  --color-accent: #2f6fed;
+  --color-record: #f04438;
+  --color-soft: #1a2333;
+  --color-primary: #2f6fed;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #1c2f52;
+  --color-surface: #171f2e;
   --color-navy: #14213d;
-  --shadow-1: 0 1px 2px rgb(0 0 0 / 35%), 0 1px 3px rgb(0 0 0 / 25%);
-  --shadow-2: 0 8px 24px rgb(0 0 0 / 40%), 0 2px 8px rgb(0 0 0 / 28%);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 22%), 0 1px 3px rgb(0 0 0 / 16%);
+  --shadow-2: 0 8px 20px rgb(0 0 0 / 28%), 0 2px 8px rgb(0 0 0 / 18%);
   color-scheme: dark;
 }
 
@@ -130,8 +132,9 @@ input[type="range"] {
 }
 
 html[data-theme="dark"] .app-brand-mark {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
+  background: var(--color-navy);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #fff 12%, transparent);
 }
 
 .app-brand-name {
@@ -230,9 +233,9 @@ html[data-theme="dark"] .app-brand-mark {
 }
 
 .app-source-tab[aria-pressed="true"] {
-  background: var(--color-primary-container);
-  color: var(--color-primary);
-  box-shadow: var(--shadow-1);
+  background: var(--color-soft);
+  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
 .app-source-tab:disabled {
@@ -494,8 +497,8 @@ html[data-theme="dark"] .app-brand-mark {
 
 .status-chip.is-connecting,
 .status-chip.is-reconnecting {
-  background: var(--color-primary-container);
-  color: var(--color-primary);
+  background: var(--color-soft);
+  color: var(--color-ink);
 }
 
 .status-chip.is-recording,
@@ -818,8 +821,9 @@ html[data-theme="dark"] .file-pick::file-selector-button {
 }
 
 .text-toggle.is-on {
-  background: var(--color-primary-container);
-  color: var(--color-primary);
+  background: var(--color-soft);
+  color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
 .details-advanced {
@@ -911,7 +915,7 @@ html[data-theme="dark"] .file-pick::file-selector-button {
 
 html[data-theme="dark"] .solid {
   background: var(--color-primary);
-  color: var(--color-on-primary);
+  color: #fff;
 }
 
 .solid:disabled {

@@ -56,11 +56,10 @@ const ACTIVITY_LABEL: Record<Activity, string> = {
   error: '오류',
 };
 
-type SourceTab = 'mic' | 'youtube' | 'system' | 'file';
+type SourceTab = 'mic' | 'system' | 'file';
 
-const SOURCE_TABS: { id: SourceTab; label: string; disabled?: boolean }[] = [
+const SOURCE_TABS: { id: SourceTab; label: string }[] = [
   { id: 'mic', label: '마이크' },
-  { id: 'youtube', label: 'YouTube', disabled: true },
   { id: 'system', label: '시스템' },
   { id: 'file', label: 'mp4' },
 ];
@@ -168,7 +167,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   };
 
   const setSourceTab = (tab: SourceTab) => {
-    if (tab === 'youtube') return;
     if (tab === 'mic') {
       setSourceKind('mic');
       return;
@@ -406,13 +404,11 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
 
         <div className="app-source-tabs" role="tablist" aria-label="입력 소스">
           {SOURCE_TABS.map((tab) => {
-            const capabilityBlocked = tab.id === 'youtube'
-              ? true
-              : tab.id === 'mic'
-                ? !sourceAllowed('mic', media)
-                : tab.id === 'file'
-                  ? !sourceAllowed('file', media)
-                  : !SHARE_KINDS.some((kind) => sourceAllowed(kind, media));
+            const capabilityBlocked = tab.id === 'mic'
+              ? !sourceAllowed('mic', media)
+              : tab.id === 'file'
+                ? !sourceAllowed('file', media)
+                : !SHARE_KINDS.some((kind) => sourceAllowed(kind, media));
             return (
               <button
                 key={tab.id}
@@ -420,13 +416,11 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
                 role="tab"
                 aria-selected={activeTab === tab.id}
                 aria-pressed={activeTab === tab.id}
-                disabled={live || Boolean(tab.disabled) || capabilityBlocked}
-                title={tab.id === 'youtube' ? 'YouTube URL 입력은 아직 없습니다. 탭 오디오는 시스템 → 탭에서 고르세요.' : undefined}
+                disabled={live || capabilityBlocked}
                 onClick={() => setSourceTab(tab.id)}
                 className="app-source-tab"
               >
                 {tab.label}
-                {tab.disabled ? ' · 준비 중' : ''}
               </button>
             );
           })}
@@ -528,9 +522,6 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
         )}
         {media && !media.secureMic && (
           <p className="app-help is-warn">{media.micNote}</p>
-        )}
-        {activeTab === 'system' && (
-          <p className="app-help">YouTube는 URL 입력이 없습니다. 다른 탭에서 재생한 뒤 공유 방식에서 「탭」을 고르세요.</p>
         )}
 
         <details className="details-advanced">
