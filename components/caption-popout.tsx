@@ -247,11 +247,12 @@ export function CaptionPopout({ segments, mode, fontSize, theme, onRetry }: Capt
 
   return (
     <>
-      <button type="button" className="app-link" aria-pressed={open} onClick={onToggle}>
-        {open ? '자막 창 닫기' : '자막 창'}
+      <button type="button" className="app-link caption-popout-toggle" aria-pressed={open} onClick={onToggle}>
+        <span className="caption-popout-label-full">{open ? '자막 창 닫기' : '자막 창'}</span>
+        <span className="caption-popout-label-short">{open ? '닫기' : '자막'}</span>
       </button>
       <label className="caption-opacity desk-bar-opacity">
-        불투명도
+        <span className="caption-opacity-text">불투명도</span>
         <input
           type="range"
           min={20}
