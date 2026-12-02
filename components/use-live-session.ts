@@ -46,6 +46,7 @@ type LiveSessionOptions = {
   onChunkMsChange: (chunkMs: number) => void;
 };
 
+/** Legacy key — captions must not survive refresh. Cleared on boot; never restored. */
 const SESSION_KEY = 'lt.sessionId';
 
 type FileBinding = {
@@ -123,7 +124,6 @@ export function useLiveSession(options: LiveSessionOptions) {
   const noteEpochRef = useRef(0);
   const localOnlyRef = useRef(false);
   const endedRef = useRef(true);
-  const restoredRef = useRef(false);
   const pausedRef = useRef(false);
   const stoppingRef = useRef(false);
   const activeRef = useRef(false);
@@ -508,7 +508,12 @@ export function useLiveSession(options: LiveSessionOptions) {
   const rememberSession = (sessionId: string, ended: boolean) => {
     sessionIdRef.current = sessionId;
     endedRef.current = ended;
-    localStorage.setItem(SESSION_KEY, sessionId);
+    // Keep session id in memory only — do not restore captions after refresh.
+    try {
+      localStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Private mode can block storage.
+    }
     setNoteId(sessionId);
   };
 
@@ -608,40 +613,24 @@ export function useLiveSession(options: LiveSessionOptions) {
     };
   }, []);
 
+  // Ephemeral captions: never hydrate STT/translate text from storage or a prior session id.
   useEffect(() => {
-    if (!options.signedIn || restoredRef.current) return;
-    restoredRef.current = true;
-    const sessionId = localStorage.getItem(SESSION_KEY);
-    if (!sessionId) return;
-    const epoch = noteEpochRef.current;
-    const restore = async () => {
-      const [sessionResponse, segmentResponse] = await Promise.all([
-        fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' }),
-        fetch(`/api/sessions/${sessionId}/segments`, { cache: 'no-store' }),
-      ]);
-      if (epoch !== noteEpochRef.current || activeRef.current) return;
-      if (!sessionResponse.ok || !segmentResponse.ok) return;
-      const session = await sessionResponse.json() as {
-        startedAt: string;
-        endedAt: string | null;
-        audioSeconds: number | null;
-      };
-      const body = await segmentResponse.json() as { segments?: Segment[] };
-      if (epoch !== noteEpochRef.current || activeRef.current) return;
-      const segments = (body.segments ?? []).filter((segment) => segment.status !== 'partial');
-      rememberSession(sessionId, Boolean(session.endedAt));
-      useSegmentStore.getState().hydrate(segments);
-      setSessionStartedAt(new Date(session.startedAt).getTime());
-      const seconds = typeof session.audioSeconds === 'number' ? session.audioSeconds : 0;
-      setRecordedSeconds(seconds);
-      audioClockRef.current = { accumulatedMs: seconds * 1000, runningSince: null };
-      if (!session.endedAt) {
-        setConnection('closed');
-        setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 새 녹음으로 초기화됩니다.');
-      }
-    };
-    void restore();
-  }, [options.signedIn]);
+    try {
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Private mode can block storage.
+    }
+    useSegmentStore.getState().reset();
+    sessionIdRef.current = null;
+    endedRef.current = true;
+    setNoteId(null);
+    setSessionStartedAt(null);
+    setRecordedSeconds(0);
+    setSamples([]);
+    setNotice(null);
+    audioClockRef.current = { accumulatedMs: 0, runningSince: null };
+  }, []);
 
   const bindLane = (lane: Lane) => {
     let safeSocket = false;
@@ -1408,13 +1397,8 @@ export function useLiveSession(options: LiveSessionOptions) {
     setRecordedSeconds(seconds);
     audioClockRef.current = { accumulatedMs: seconds * 1000, runningSince: null };
     setError(null);
-    if (!loaded.endedAt) {
-      setConnection('closed');
-      setNotice('새로고침으로 실시간 연결이 끊겼습니다. 대본은 이 세션에 남아 있습니다. 시작을 누르면 새 녹음으로 초기화됩니다.');
-      return;
-    }
-    setConnection('idle');
-    connectionRef.current = 'idle';
+    setConnection(loaded.endedAt ? 'idle' : 'closed');
+    connectionRef.current = loaded.endedAt ? 'idle' : 'closed';
     setConnectionDetail(null);
     setNotice(null);
   };
