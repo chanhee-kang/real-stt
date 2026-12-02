@@ -334,7 +334,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
   };
 
   return (
-    <div className="app-shell pt-[env(safe-area-inset-top)]">
+    <div className="app-shell overflow-hidden pt-[env(safe-area-inset-top)]">
       <header className="app-topbar">
         <div className="app-brand">
           <span className="app-brand-mark" aria-hidden="true">실</span>
@@ -555,7 +555,7 @@ export function HomeScreen({ elevenlabsConfigured: initialElevenlabs, anthropicC
           )}
         </div>
 
-        <section className={`app-main min-h-0 ${sourceKind === 'file' ? 'has-file' : ''}`}>
+        <section className={`app-main min-h-0 overflow-hidden ${sourceKind === 'file' ? 'has-file' : ''}`}>
           {sourceKind === 'file' && (
             <FileStage
               videoRef={videoRef}

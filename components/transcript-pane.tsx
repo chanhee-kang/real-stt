@@ -18,6 +18,28 @@ type TranscriptPaneProps = {
   onSeek: (seconds: number) => void;
 };
 
+function canScroll(node: HTMLDivElement | null): node is HTMLDivElement {
+  return Boolean(node && node.isConnected && node.clientHeight > 0);
+}
+
+function scrollNodesToLatest(
+  nodes: Array<HTMLDivElement | null>,
+  ignoreScrollRef: { current: boolean },
+): void {
+  ignoreScrollRef.current = true;
+  for (const scroller of nodes) {
+    if (!canScroll(scroller)) continue;
+    try {
+      scroller.scrollTop = scroller.scrollHeight;
+    } catch {
+      // Detached or mid-layout nodes can throw in some WebKit builds.
+    }
+  }
+  requestAnimationFrame(() => {
+    ignoreScrollRef.current = false;
+  });
+}
+
 export function TranscriptPane({
   segments,
   mode,
@@ -32,21 +54,35 @@ export function TranscriptPane({
   const sourceRef = useRef<HTMLDivElement>(null);
   const translationRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const ignoreScrollRef = useRef(false);
   const [paused, setPaused] = useState(false);
   const split = mode === 'both';
   const showSourcePane = mode !== 'translation';
   const showTranslationPane = mode !== 'source';
 
+  // New recording / empty desk: re-stick and clear the "paused" chip.
+  useEffect(() => {
+    if (stage !== 'listening' && stage !== 'empty') return;
+    stickRef.current = true;
+    setPaused(false);
+    const frame = requestAnimationFrame(() => {
+      scrollNodesToLatest([sourceRef.current, translationRef.current], ignoreScrollRef);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [stage]);
+
   useEffect(() => {
     if (!stickRef.current) return;
-    for (const scroller of [sourceRef.current, translationRef.current]) {
-      if (!scroller) continue;
-      scroller.scrollTop = scroller.scrollHeight;
-    }
-  }, [segments, mode]);
+    const frame = requestAnimationFrame(() => {
+      scrollNodesToLatest([sourceRef.current, translationRef.current], ignoreScrollRef);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [segments, mode, showSourcePane, showTranslationPane]);
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (ignoreScrollRef.current) return;
     const scroller = event.currentTarget;
+    if (!canScroll(scroller)) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const stuck = distance < 48;
     stickRef.current = stuck;
@@ -56,10 +92,7 @@ export function TranscriptPane({
   const resume = () => {
     stickRef.current = true;
     setPaused(false);
-    for (const scroller of [sourceRef.current, translationRef.current]) {
-      if (!scroller) continue;
-      scroller.scrollTop = scroller.scrollHeight;
-    }
+    scrollNodesToLatest([sourceRef.current, translationRef.current], ignoreScrollRef);
   };
 
   const emptyCopy = stage === 'listening'
@@ -67,15 +100,15 @@ export function TranscriptPane({
     : { title: '녹음을 시작하세요', body: '해외 회의·뉴스 음성을 받아쓰고 바로 번역합니다.' };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="transcript-shell">
       {(stage === 'error' || stage === 'reconnecting') && (
-        <p className={`note is-error mb-2 ${stage === 'reconnecting' ? '' : ''}`}>
+        <p className="note is-error mb-2 shrink-0">
           {stage === 'reconnecting'
             ? (detail ? `다시 연결 중. ${detail}` : '다시 연결 중')
             : (detail || '오류')}
         </p>
       )}
-      <div className={`transcript-board min-h-0 flex-1 ${split ? 'is-split' : ''}`}>
+      <div className={`transcript-board ${split ? 'is-split' : ''}`}>
         {showSourcePane && (
           <section className="transcript-pane-card">
             <header className="transcript-pane-head">

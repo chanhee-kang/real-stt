@@ -306,8 +306,12 @@ function CaptionSurface({
 
   useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!scroller) return;
-    scroller.scrollTop = scroller.scrollHeight;
+    if (!scroller || !scroller.isConnected || scroller.clientHeight <= 0) return;
+    try {
+      scroller.scrollTop = scroller.scrollHeight;
+    } catch {
+      // Ignore mid-unmount scroll writes in pop-out windows.
+    }
   }, [segments]);
 
   useEffect(() => {

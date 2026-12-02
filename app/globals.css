@@ -93,7 +93,9 @@ input[type="range"] {
   display: flex;
   min-height: 0;
   height: 100dvh;
+  max-height: 100dvh;
   flex-direction: column;
+  overflow: hidden;
   background: var(--color-paper);
   color: var(--color-ink);
 }
@@ -199,9 +201,10 @@ html[data-theme="dark"] .app-brand-mark {
 .app-body {
   display: flex;
   min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 0.85rem;
+  overflow: hidden;
   padding: 1rem 1.25rem 0;
 }
 
@@ -318,19 +321,27 @@ html[data-theme="dark"] .app-brand-mark {
 .app-main {
   display: flex;
   min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 0.85rem;
+  overflow: hidden;
 }
 
 .app-main.has-file {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.app-main > * {
+  min-height: 0;
+  min-width: 0;
 }
 
 @media (min-width: 1024px) {
   .app-main.has-file {
     grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
   }
 }
@@ -516,20 +527,30 @@ html[data-theme="dark"] .app-brand-mark {
 .transcript-board {
   display: grid;
   min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  height: 100%;
   gap: 0.75rem;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
 }
 
 @media (min-width: 768px) {
   .transcript-board.is-split {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .transcript-board.is-split {
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 
 .transcript-pane-card {
   display: flex;
   min-height: 0;
+  min-width: 0;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--color-line);
@@ -554,10 +575,20 @@ html[data-theme="dark"] .app-brand-mark {
 
 .transcript-pane-scroll {
   min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
   overflow: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 0.95rem 1rem 1.25rem;
+}
+
+.transcript-shell {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .transcript-empty {
